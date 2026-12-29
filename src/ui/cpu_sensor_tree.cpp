@@ -179,8 +179,8 @@ public:
             rebuildRows();
             endResetModel();
 
-            // 增删前面的行后仍显示原分组或传感器。锚点消失时保留原滚动位置。
-            if (anchor)
+            // 同一标识可能出现多次。原位置仍匹配就不移动，否则再查找原分组或传感器。
+            if (anchor && rowKey(firstRow) != anchor)
             {
                 for (int i = 0; i < rowCount(); ++i)
                 {

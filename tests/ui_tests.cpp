@@ -284,17 +284,39 @@ void testCachedSensorValues()
         flushEvents();
         return tree.viewport()->grab().toImage();
     };
+    const auto checkFresh = [&](const QImage& updated)
+    {
+        tree.setGroups({});
+        flushEvents();
+        check(render() == updated, "cached sensor differed from a new row");
+    };
     QImage previous = render();
     for (const auto value : {std::optional<double>{}, std::optional<double>{0.0}, std::optional<double>{-12345.6}})
     {
         group.sensors[0].current.value = value;
         const QImage updated = render();
         check(previous != updated, "cached sensor kept old digits");
-        tree.setGroups({});
-        flushEvents();
-        check(render() == updated, "partial redraw differed from a new row");
+        checkFresh(updated);
         previous = updated;
     }
+
+    group.sensors[0].name = QStringLiteral("Core");
+    const auto renamed = render();
+    check(renamed != previous, "sensor kept old name after rename");
+    checkFresh(renamed);
+    group.sensors.append({QStringLiteral("2"), QStringLiteral("Clock"), QStringLiteral("Core"), {4040.0, QStringLiteral("MHz")}});
+    const auto sameNames = render();
+    group.sensors.swapItemsAt(0, 1);
+    const auto reordered = render();
+    check(reordered != sameNames, "reordered sensors kept values at previous positions");
+    checkFresh(reordered);
+
+    // 传感器标识、名称和分组标题完全相同也要按各自样式绘制。
+    group.sensors.removeLast();
+    group.sensors[0].name = QStringLiteral("频率 (1)");
+    const auto distinct = render();
+    group.sensors[0].sensorId = group.sensors[0].name;
+    check(render() == distinct, "group and sensor shared a cached image");
 }
 
 void testPages()
@@ -621,6 +643,17 @@ void testDeepScroll()
     tree.setGroups({other});
     flushEvents();
     check(bar->value() == 0 && firstVisible() == heading, "first group lost its heading when prior group disappeared");
+
+    other.sensors[20].sensorId = other.sensors.at(70).sensorId;
+    tree.setGroups({other});
+    flushEvents();
+    bar->setValue(71);
+    const auto duplicate = firstVisible();
+    check(duplicate == other.sensors.at(70).name, "test did not reach the second duplicate");
+    other.sensors.removeLast();
+    tree.setGroups({other});
+    flushEvents();
+    check(bar->value() == 71 && firstVisible() == duplicate, "tail removal jumped to the first matching identifier");
 
     group.sensors.resize(8);
     tree.setGroups({group});
