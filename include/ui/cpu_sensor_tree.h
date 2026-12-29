@@ -28,18 +28,22 @@ signals:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void dataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight, const QList<int>& roles) override;
+    void paintEvent(QPaintEvent* event) override;
     void changeEvent(QEvent* event) override;
     void hideEvent(QHideEvent* event) override;
 
 private:
-    void beginScrolling();
-    void endScrolling();
+    void beginDrag(qreal y);
+    void moveDrag(qreal y);
+    void finishDrag();
 
     CpuSensorModel* m_model{nullptr};
     SensorRowDelegate* m_delegate{nullptr};
-    qreal m_lastMouseY{0.0};
+    int m_touchPointId{-1};
+    qreal m_lastY{0.0};
     qreal m_pendingDragPixels{0.0};
-    bool m_leftButtonPressed{false};
+    bool m_pressed{false};
     bool m_scrolling{false};
 };
 

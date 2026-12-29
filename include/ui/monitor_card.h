@@ -1,15 +1,16 @@
 #pragma once
 
-#include <QFrame>
+#include "ui/touch_tool_button.h"
 
 class QLabel;
-class QMouseEvent;
 class QVBoxLayout;
 
 namespace monitor
 {
 
-class MonitorCard final : public QFrame
+class ElidedLabel;
+
+class MonitorCard final : public TouchToolButton
 {
     Q_OBJECT
 
@@ -21,14 +22,9 @@ public:
     void setInteractive(bool interactive);
     [[nodiscard]] QVBoxLayout* bodyLayout() const noexcept;
 
-signals:
-    void activated();
-
-protected:
-    void mouseReleaseEvent(QMouseEvent* event) override;
-
 private:
-    QLabel* m_hardwareNameLabel{nullptr};
+    QLabel* m_arrowLabel{nullptr};
+    ElidedLabel* m_hardwareNameLabel{nullptr};
     QVBoxLayout* m_bodyLayout{nullptr};
 };
 

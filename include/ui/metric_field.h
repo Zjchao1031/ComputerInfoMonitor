@@ -11,6 +11,21 @@ namespace monitor
 
 [[nodiscard]] QString formatMemoryUsage(const MemorySnapshot& snapshot);
 
+class MemoryMeter;
+
+class MemoryUsage final : public QWidget
+{
+public:
+    explicit MemoryUsage(QWidget* parent = nullptr);
+
+    void setSnapshot(const MemorySnapshot& snapshot);
+
+private:
+    QLabel* m_label{nullptr};
+    QLabel* m_valueLabel{nullptr};
+    MemoryMeter* m_meter{nullptr};
+};
+
 class MetricField final : public QWidget
 {
 public:

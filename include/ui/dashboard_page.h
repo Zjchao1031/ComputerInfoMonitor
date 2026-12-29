@@ -10,6 +10,7 @@ namespace monitor
 {
 
 class ConnectionStatusWidget;
+class MemoryUsage;
 class MetricField;
 class MonitorCard;
 
@@ -46,8 +47,8 @@ private:
     MetricField* m_gpuClockField{nullptr};
     MetricField* m_gpuTemperatureField{nullptr};
     MetricField* m_gpuMemoryField{nullptr};
-    QLabel* m_lastUpdatedLabel{nullptr};
-    QLabel* m_memoryValueLabel{nullptr};
+    MemoryUsage* m_memoryUsage{nullptr};
+    QLabel* m_totalPowerTitleLabel{nullptr};
     QLabel* m_totalPowerValueLabel{nullptr};
     QLabel* m_totalPowerUnitLabel{nullptr};
 };

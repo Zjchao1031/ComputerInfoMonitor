@@ -1,0 +1,295 @@
+#include "model/history_series_ids.h"
+#include "ui/cpu_sensor_tree.h"
+#include "ui/history_chart.h"
+#include "ui/main_window.h"
+#include "ui/monitor_card.h"
+#include "ui/theme.h"
+
+#include <QApplication>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QScrollBar>
+#include <QStackedWidget>
+
+#include <cstdlib>
+#include <limits>
+
+namespace
+{
+
+using namespace monitor;
+
+void check(bool condition, const char* message)
+{
+    if (!condition)
+        qFatal("%s", message);
+}
+
+void flushEvents()
+{
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents();
+}
+
+void mouse(QWidget* widget, QEvent::Type type, int y)
+{
+    const QPoint position(20, y);
+    QMouseEvent event(type, position, widget->mapToGlobal(position),
+        type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+        type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &event);
+}
+
+void testHistoryWindow()
+{
+    HistorySeries history;
+    history.windowSeconds = 75;
+    history.sampleIntervalMs = 250;
+    for (int i = 0; i < 300; ++i)
+        history.append({i * 250, i * 1.0}, 300);
+
+    const HistorySeries previous = history;
+    for (int i = 300; i < 900; ++i)
+        history.append({i * 250, i * 1.0}, 300);
+
+    check(history.points.size() == 300 && history.points.constFirst().value == 600, "history capacity");
+    check(previous.points.constFirst().value == 0 && previous.points.constLast().value == 299, "shared history was mutated");
+    history.append({300000, 1.0}, 300);
+    check(history.points.size() == 1, "expired samples retained after a long outage");
+    history.append({300250, 2.0}, 300);
+    history.append({300250, 3.0}, 300);
+    check(history.points.size() == 2 && history.points.constLast().value == 3.0, "duplicate timestamp");
+    history.append({1000, 4.0}, 300);
+    check(history.points.size() == 1 && history.points.constLast().value == 4.0, "clock rollback");
+    history.append({1250, 5.0}, 1);
+    check(history.points.size() == 1 && history.points.constLast().value == 5.0, "single sample capacity");
+}
+
+void testChartGaps()
+{
+    HistoryChart chart(QStringLiteral("CPU"), QColor(Qt::green), 1);
+    chart.resize(440, 140);
+    chart.show();
+    HistorySeries history{QStringLiteral("cpu.package_power"), QStringLiteral("W"), 4, 1000, {}};
+    for (int i = 0; i <= 4; ++i)
+        history.points.append({i * 1000, 40.0});
+
+    // 只检查测试曲线的颜色，不依赖平台字体、网格和文字的逐像素表现。
+    const auto hasCurve = [&](bool center)
+    {
+        chart.setData(&history);
+        const QImage image = chart.grab().toImage();
+        const int left = center ? image.width() / 2 : 0;
+        const int right = center ? left + 2 : image.width();
+        for (int x = left; x < right; ++x)
+        {
+            for (int y = 0; y < image.height(); ++y)
+            {
+                const QColor color = image.pixelColor(x, y);
+                if (color.green() > color.red() + 60 && color.green() > color.blue() + 60)
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    check(hasCurve(true), "continuous readings lost");
+    history.points[2].value.reset();
+    check(!hasCurve(true) && hasCurve(false), "line bridges a missing value");
+    history.points.remove(2);
+    check(!hasCurve(true) && hasCurve(false), "line bridges a time gap");
+    history.points = {{9000, 40.0}};
+    check(hasCurve(false), "single point invisible");
+    history.points[0].value = std::numeric_limits<double>::quiet_NaN();
+    check(!hasCurve(false), "nonfinite sample plotted");
+}
+
+MonitorSnapshot sample()
+{
+    MonitorSnapshot snapshot;
+    snapshot.connectionState = ConnectionState::Online;
+    snapshot.receivedAt = QDate(2026, 1, 1).startOfDay().addSecs(3661);
+    snapshot.cpu.name = QStringLiteral("CPU <test>");
+    snapshot.cpu.packagePower = {32.0, QStringLiteral("W")};
+    snapshot.gpu.name = QStringLiteral("GPU");
+    snapshot.hasDiscreteGpu = true;
+    snapshot.memory = {{6.0, QStringLiteral("GB")}, {16.0, QStringLiteral("GB")}};
+    SensorGroup group{SensorCategory::Temperature, QStringLiteral("温度"), {}};
+    for (int i = 50; i >= 1; --i)
+    {
+        group.sensors.append({QString::number(i), QStringLiteral("Temperature"),
+            QStringLiteral("P-Core #%1").arg(i), {i * 1.0, QStringLiteral("°C")}});
+    }
+    snapshot.cpu.sensorGroups.append(group);
+    return snapshot;
+}
+
+void testSensorUpdates()
+{
+    MainWindow window;
+    window.show();
+    MonitorSnapshot snapshot = sample();
+    window.setSnapshot(snapshot);
+    auto* stack = window.findChild<QStackedWidget*>();
+    stack->setCurrentIndex(1);
+    flushEvents();
+    auto* tree = window.findChild<CpuSensorTree*>();
+    auto* model = tree->model();
+    auto* viewport = tree->viewport();
+    const auto value = [&]() { return model->index(1, 0).data(Qt::AccessibleTextRole).toString(); };
+    check(value() == QStringLiteral("P-Core #1 1.0 °C"), "natural sensor sort");
+
+    int rowsChanged = 0;
+    int resets = 0;
+    QObject::connect(model, &QAbstractItemModel::dataChanged, &window, [&](const QModelIndex& first, const QModelIndex& last)
+    {
+        rowsChanged += last.row() - first.row() + 1;
+    });
+    QObject::connect(model, &QAbstractItemModel::modelReset, &window, [&]() { ++resets; });
+    const auto update = [&](double temperature)
+    {
+        snapshot.cpu.sensorGroups[0].sensors.last().current.value = temperature;
+        window.setSnapshot(snapshot);
+        flushEvents();
+    };
+
+    update(1.01);
+    check(rowsChanged == 0, "undisplayed precision invalidated rows");
+    mouse(viewport, QEvent::MouseButtonPress, 200);
+    update(2.0);
+    check(rowsChanged == 1 && resets == 0 && value().contains(QStringLiteral("2.0 °C")), "stationary hold blocked update");
+    mouse(viewport, QEvent::MouseMove, 160);
+    check(tree->verticalScrollBar()->value() == 2, "incorrect drag distance");
+    update(3.0);
+    update(4.0);
+    check(rowsChanged == 1, "rows repainted during scroll");
+    mouse(viewport, QEvent::MouseButtonRelease, 160);
+    check(rowsChanged == 2 && value().contains(QStringLiteral("4.0 °C")), "release did not flush latest reading");
+
+    mouse(viewport, QEvent::MouseButtonPress, 200);
+    mouse(viewport, QEvent::MouseMove, 140);
+    update(5.0);
+    QEvent cancel(QEvent::UngrabMouse);
+    QApplication::sendEvent(viewport, &cancel);
+    check(value().contains(QStringLiteral("5.0 °C")), "cancel did not resume sensor updates");
+    snapshot.cpu.sensorGroups[0].sensors.last().name = QStringLiteral("E-Core #1");
+    window.setSnapshot(snapshot);
+    flushEvents();
+    check(resets == 1 && value().startsWith(QStringLiteral("P-Core #2")), "sensor mapping not rebuilt");
+    snapshot.cpu.sensorGroups.clear();
+    window.setSnapshot(snapshot);
+    flushEvents();
+    check(model->rowCount() == 0, "stale sensors retained");
+}
+
+void testPages()
+{
+    MainWindow window;
+    window.show();
+    auto* stack = window.findChild<QStackedWidget*>();
+    auto* home = stack->widget(0);
+    const auto label = [&](const char* name)
+    {
+        auto* widget = stack->currentWidget()->findChild<QLabel*>(QLatin1StringView(name));
+        check(widget != nullptr, "label missing");
+        return widget->text();
+    };
+    const auto card = [&](const QString& name) -> MonitorCard*
+    {
+        for (auto* widget : home->findChildren<MonitorCard*>())
+        {
+            if (widget->accessibleName() == name)
+                return widget;
+        }
+        qFatal("card missing");
+    };
+
+    MonitorSnapshot snapshot = sample();
+    window.setSnapshot(snapshot);
+    flushEvents();
+    for (auto* button : {card(QStringLiteral("CPU")), card(QStringLiteral("GPU"))})
+    {
+        auto* name = button->findChild<QLabel*>(QStringLiteral("hardwareName"));
+        const QPoint hit = name->mapTo(home, name->rect().center());
+        check(home->childAt(hit) == button, "hardware label intercepted card tap");
+        mouse(button, QEvent::MouseButtonPress, 30);
+        mouse(button, QEvent::MouseButtonRelease, 30);
+        check(stack->currentIndex() == (button == card(QStringLiteral("CPU")) ? 1 : 2), "wrong detail page");
+        stack->currentWidget()->findChild<QToolButton*>(QStringLiteral("backButton"))->click();
+        check(stack->currentWidget() == home, "back button failed");
+    }
+
+    for (int page = 0; page <= 3; ++page)
+    {
+        stack->setCurrentIndex(page);
+        for (ConnectionState state : {ConnectionState::Offline, ConnectionState::Delayed, ConnectionState::ParseError,
+                                      ConnectionState::ServiceUnavailable, ConnectionState::NetworkUnavailable, ConnectionState::Online})
+        {
+            snapshot.connectionState = state;
+            window.setSnapshot(snapshot);
+            flushEvents();
+            check(label("connectionText") == theme::connectionStateText(state), "wrong connection state");
+            const QString time = label("lastUpdated");
+            check(time.endsWith(QStringLiteral("01:01:01")), "last successful update missing");
+            check(time.contains(QStringLiteral("上次")) == (state != ConnectionState::Online), "stale readings not identified");
+        }
+    }
+
+    check(label("memoryValue") == QStringLiteral("6.0 / 16.0 GB"), "initial memory value");
+    HistorySeries memory{QString::fromLatin1(history_id::kMemoryUsed), QStringLiteral("GB"), 30, 500, {}};
+    memory.append({snapshot.receivedAt.toMSecsSinceEpoch(), 6.0}, 60);
+    window.setHistorySeries({memory});
+    flushEvents();
+    HistoryChart* chart = nullptr;
+    for (auto* widget : stack->currentWidget()->findChildren<QWidget*>())
+    {
+        if (auto* candidate = dynamic_cast<HistoryChart*>(widget))
+            chart = candidate;
+    }
+    check(chart != nullptr, "memory chart missing");
+    const QImage initialChart = chart->grab().toImage();
+    stack->setCurrentIndex(0);
+    snapshot.receivedAt = snapshot.receivedAt.addMSecs(500);
+    snapshot.memory.used.value = 12.0;
+    snapshot.memory.total.value.reset();
+    snapshot.cpu.packagePower.value = 42.0;
+    window.setSnapshot(snapshot);
+    memory.append({snapshot.receivedAt.toMSecsSinceEpoch(), 12.0}, 60);
+    window.setHistorySeries({memory});
+    flushEvents();
+    check(label("memoryValue") == QStringLiteral("12.0 / -- GB"), "partial memory value lost");
+    check(!home->findChild<QWidget*>(QStringLiteral("memoryMeter"))->isVisible(), "percentage shown without total");
+    stack->setCurrentIndex(3);
+    check(label("memoryValue") == QStringLiteral("12.0 / -- GB"), "old memory value on reentry");
+    check(chart->grab().toImage() != initialChart, "history lost while on dashboard");
+    stack->setCurrentIndex(1);
+    bool found = false;
+    for (auto* widget : stack->currentWidget()->findChildren<QWidget*>())
+    {
+        if (dynamic_cast<HistoryChart*>(widget) && widget->accessibleDescription() == QStringLiteral("42.0 W"))
+            found = true;
+    }
+    check(found, "current value waits for a history signal");
+
+    stack->setCurrentIndex(2);
+    snapshot.hasDiscreteGpu = false;
+    snapshot.gpu = {};
+    window.setSnapshot(snapshot);
+    flushEvents();
+    auto* gpu = card(QStringLiteral("GPU"));
+    check(!gpu->isEnabled() && stack->currentWidget() == home, "missing GPU did not disable navigation");
+    gpu->click();
+    check(stack->currentWidget() == home && label("powerTitle") == QStringLiteral("CPU 功耗"), "invalid GPU entry or power title");
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    testHistoryWindow();
+    testChartGaps();
+    testSensorUpdates();
+    testPages();
+    return EXIT_SUCCESS;
+}

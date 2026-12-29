@@ -14,9 +14,10 @@ class ConnectionStatusWidget final : public QWidget
 public:
     explicit ConnectionStatusWidget(QWidget* parent = nullptr);
 
-    void setStatus(ConnectionState state);
+    void setSnapshot(const MonitorSnapshot& snapshot);
 
 private:
+    QLabel* m_lastUpdatedLabel{nullptr};
     QLabel* m_dotLabel{nullptr};
     QLabel* m_stateLabel{nullptr};
     ConnectionState m_state{ConnectionState::Starting};

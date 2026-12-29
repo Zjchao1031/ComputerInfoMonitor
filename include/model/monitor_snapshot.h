@@ -93,7 +93,7 @@ struct MonitorSnapshot
 
 struct HistoryPoint
 {
-    QDateTime sampleTime;
+    qint64 sampleTimeMs{0};
     std::optional<double> value;
 };
 
@@ -104,6 +104,29 @@ struct HistorySeries
     int windowSeconds{60};
     int sampleIntervalMs{1000};
     QVector<HistoryPoint> points;
+
+    void append(HistoryPoint point, int capacity)
+    {
+        if (capacity <= 0)
+        {
+            points.clear();
+            return;
+        }
+
+        // 系统时间回拨后从当前帧重新开始，同一毫秒的重复采样只保留最新值。
+        if (!points.isEmpty() && point.sampleTimeMs < points.constLast().sampleTimeMs)
+            points.clear();
+        if (!points.isEmpty() && point.sampleTimeMs == points.constLast().sampleTimeMs)
+            points.removeLast();
+
+        const qint64 cutoff = point.sampleTimeMs - static_cast<qint64>(windowSeconds) * 1000;
+        qsizetype expired = qMax<qsizetype>(0, points.size() + 1 - capacity);
+        while (expired < points.size() && points.at(expired).sampleTimeMs < cutoff)
+            ++expired;
+        if (expired > 0)
+            points.remove(0, expired);
+        points.append(point);
+    }
 };
 
 } // namespace monitor

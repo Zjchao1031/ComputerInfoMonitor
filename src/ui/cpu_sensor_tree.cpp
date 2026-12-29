@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QEvent>
 #include <QFont>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHash>
 #include <QHideEvent>
@@ -22,6 +23,7 @@
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
 #include <QTimer>
+#include <QTouchEvent>
 #include <QVariant>
 #include <QWidget>
 
@@ -39,7 +41,6 @@ constexpr int kRowHeight = 20;
 constexpr int kValueColumnWidth = 76;
 constexpr int kHorizontalPadding = 4;
 constexpr int kSensorIndent = 14;
-constexpr int kDragPixelsPerRow = 10;
 
 bool shouldDisplaySensor(const SensorReading& sensor)
 {
@@ -76,10 +77,8 @@ CoreSortKey coreSortKey(const QString& sensorName)
     return key;
 }
 
-bool temperatureSensorLessThan(const SensorReading& left, const SensorReading& right)
+bool temperatureSensorLessThan(const CoreSortKey& leftKey, const CoreSortKey& rightKey)
 {
-    const CoreSortKey leftKey = coreSortKey(left.name);
-    const CoreSortKey rightKey = coreSortKey(right.name);
     if (leftKey.coreFamily != rightKey.coreFamily)
         return leftKey.coreFamily < rightKey.coreFamily;
 
@@ -92,15 +91,14 @@ bool temperatureSensorLessThan(const SensorReading& left, const SensorReading& r
     return leftKey.variant < rightKey.variant;
 }
 
-QString groupKey(SensorCategory category, const QString& title)
+bool available(const SensorReading& sensor)
 {
-    // 分隔符不会出现在当前显示标题中，避免不同类别和标题组合产生相同键。
-    return QString::number(static_cast<int>(category)) + QChar(0x1f) + title;
+    return sensor.current.value && std::isfinite(*sensor.current.value);
 }
 
 QString sensorValueText(const SensorReading& sensor)
 {
-    if (sensor.current.value.has_value() && std::isfinite(*sensor.current.value))
+    if (available(sensor))
         return QStringLiteral("%1 %2").arg(QString::number(*sensor.current.value, 'f', 1)).arg(sensor.current.unit);
 
     return QStringLiteral("--");
@@ -122,10 +120,10 @@ public:
 private:
     struct Row
     {
-        QString key;
+        qsizetype groupIndex;
+        qsizetype sensorIndex;
         QString name;
         QString valueText;
-        bool isGroup{false};
         bool available{false};
     };
 
@@ -151,11 +149,14 @@ public:
         {
         case Qt::DisplayRole:
         case NameRole:
+        case Qt::ToolTipRole:
             return row.name;
+        case Qt::AccessibleTextRole:
+            return row.valueText.isEmpty() ? row.name : row.name + QLatin1Char(' ') + row.valueText;
         case ValueRole:
             return row.valueText;
         case IsGroupRole:
-            return row.isGroup;
+            return row.sensorIndex < 0;
         case AvailableRole:
             return row.available;
         default:
@@ -173,98 +174,130 @@ public:
 
     [[nodiscard]] bool setGroups(const QVector<SensorGroup>& groups)
     {
-        QVector<Row> rows;
-        rows.reserve(m_rows.size());
+        if (m_groups.constData() == groups.constData() && m_groups.size() == groups.size())
+            return false;
 
-        for (const SensorGroup& group : groups)
-        {
-            QVector<const SensorReading*> visibleSensors;
-            visibleSensors.reserve(group.sensors.size());
-            for (const SensorReading& sensor : group.sensors)
-            {
-                if (shouldDisplaySensor(sensor))
-                    visibleSensors.append(&sensor);
-            }
-
-            if (group.category == SensorCategory::Temperature)
-            {
-                std::stable_sort(visibleSensors.begin(), visibleSensors.end(), [](const SensorReading* left, const SensorReading* right)
-                {
-                    return temperatureSensorLessThan(*left, *right);
-                });
-            }
-
-            if (visibleSensors.isEmpty())
-                continue;
-
-            const QString currentGroupKey = groupKey(group.category, group.title);
-            rows.append(Row{
-                currentGroupKey,
-                QStringLiteral("%1 (%2)").arg(group.title).arg(visibleSensors.size()),
-                {},
-                true,
-                true
-            });
-
-            for (const SensorReading* sensor : visibleSensors)
-            {
-                rows.append(Row{
-                    currentGroupKey + QChar(0x1f) + sensor->sensorId,
-                    sensor->name,
-                    sensorValueText(*sensor),
-                    false,
-                    sensor->current.isAvailable()
-                });
-            }
-        }
-
-        if (!topologyMatches(rows))
+        if (!topologyMatches(groups))
         {
             beginResetModel();
-            m_rows = std::move(rows);
+            m_groups = groups;
+            rebuildRows();
             endResetModel();
             return true;
         }
 
-        bool changed = false;
-        const int rowCount = static_cast<int>(m_rows.size());
-        for (int index = 0; index < rowCount; ++index)
+        // 按上次排序建立的行映射查找原始读数，仅使显示文字变化的连续行失效。
+        int firstChanged = -1;
+        for (int row = 0; row < m_rows.size(); ++row)
         {
-            Row& current = m_rows[index];
-            const Row& desired = rows.at(index);
-            if (current.name == desired.name && current.valueText == desired.valueText && current.available == desired.available)
-                continue;
-
-            current.name = desired.name;
-            current.valueText = desired.valueText;
-            current.available = desired.available;
-            changed = true;
+            if (updateValue(m_rows[row], groups))
+            {
+                if (firstChanged < 0)
+                    firstChanged = row;
+            }
+            else if (firstChanged >= 0)
+            {
+                notifyChanged(firstChanged, row - 1);
+                firstChanged = -1;
+            }
         }
+        if (firstChanged >= 0)
+            notifyChanged(firstChanged, rowCount() - 1);
 
-        if (changed)
-        {
-            emit dataChanged(index(0), index(static_cast<int>(m_rows.size()) - 1), {NameRole, ValueRole, AvailableRole});
-        }
-
+        m_groups = groups;
         return false;
     }
 
 private:
-    [[nodiscard]] bool topologyMatches(const QVector<Row>& rows) const noexcept
+    void notifyChanged(int first, int last)
     {
-        if (m_rows.size() != rows.size())
+        emit dataChanged(index(first), index(last), {ValueRole, AvailableRole, Qt::AccessibleTextRole});
+    }
+
+    [[nodiscard]] bool updateValue(Row& row, const QVector<SensorGroup>& groups)
+    {
+        if (row.sensorIndex < 0)
             return false;
 
-        const int rowCount = static_cast<int>(m_rows.size());
-        for (int index = 0; index < rowCount; ++index)
-        {
-            if (m_rows.at(index).key != rows.at(index).key || m_rows.at(index).isGroup != rows.at(index).isGroup)
-                return false;
-        }
+        const auto& previous = m_groups.at(row.groupIndex).sensors.at(row.sensorIndex).current;
+        const auto& sensor = groups.at(row.groupIndex).sensors.at(row.sensorIndex);
+        if (previous.value == sensor.current.value && previous.unit == sensor.current.unit)
+            return false;
 
+        const QString text = sensorValueText(sensor);
+        if (row.valueText == text)
+            return false;
+
+        row.valueText = text;
+        row.available = available(sensor);
         return true;
     }
 
+    [[nodiscard]] bool topologyMatches(const QVector<SensorGroup>& groups) const
+    {
+        if (m_groups.size() != groups.size())
+            return false;
+
+        for (qsizetype i = 0; i < groups.size(); ++i)
+        {
+            const SensorGroup& oldGroup = m_groups.at(i);
+            const SensorGroup& group = groups.at(i);
+            if (oldGroup.category != group.category || oldGroup.title != group.title || oldGroup.sensors.size() != group.sensors.size())
+                return false;
+
+            for (qsizetype j = 0; j < group.sensors.size(); ++j)
+            {
+                const SensorReading& oldSensor = oldGroup.sensors.at(j);
+                const SensorReading& sensor = group.sensors.at(j);
+                if (oldSensor.sensorId != sensor.sensorId || oldSensor.name != sensor.name || oldSensor.type != sensor.type)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    void rebuildRows()
+    {
+        struct VisibleSensor
+        {
+            qsizetype index;
+            CoreSortKey sortKey;
+        };
+
+        m_rows.clear();
+        for (qsizetype i = 0; i < m_groups.size(); ++i)
+        {
+            const SensorGroup& group = m_groups.at(i);
+            const bool temperature = group.category == SensorCategory::Temperature;
+            QVector<VisibleSensor> visible;
+            visible.reserve(group.sensors.size());
+            for (qsizetype j = 0; j < group.sensors.size(); ++j)
+            {
+                const SensorReading& sensor = group.sensors.at(j);
+                if (shouldDisplaySensor(sensor))
+                    visible.append({j, temperature ? coreSortKey(sensor.name) : CoreSortKey{}});
+            }
+
+            if (visible.isEmpty())
+                continue;
+            if (temperature)
+            {
+                std::stable_sort(visible.begin(), visible.end(), [](const VisibleSensor& left, const VisibleSensor& right)
+                {
+                    return temperatureSensorLessThan(left.sortKey, right.sortKey);
+                });
+            }
+
+            m_rows.append({i, -1, QStringLiteral("%1 (%2)").arg(group.title).arg(visible.size()), {}, true});
+            for (const auto& item : std::as_const(visible))
+            {
+                const SensorReading& sensor = group.sensors.at(item.index);
+                m_rows.append({i, item.index, sensor.name, sensorValueText(sensor), available(sensor)});
+            }
+        }
+    }
+
+    QVector<SensorGroup> m_groups;
     QVector<Row> m_rows;
 };
 
@@ -363,7 +396,8 @@ private:
         QPainter painter(&pixmap);
         painter.setFont(rowFont);
         painter.setPen(nameColor);
-        painter.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, name);
+        const QString displayName = QFontMetrics(rowFont).elidedText(name, Qt::ElideMiddle, static_cast<int>(nameRect.width()) - 4);
+        painter.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, displayName);
 
         if (!isGroup)
         {
@@ -407,11 +441,6 @@ CpuSensorTree::CpuSensorTree(QWidget* parent)
     m_delegate = new SensorRowDelegate(font(), this);
     setItemDelegate(m_delegate);
 
-    connect(m_model, &QAbstractItemModel::dataChanged, this, [this](const QModelIndex& topLeft, const QModelIndex& bottomRight)
-    {
-        if (m_delegate != nullptr && topLeft.isValid() && bottomRight.isValid())
-            m_delegate->invalidateRows(topLeft.row(), bottomRight.row());
-    });
     connect(m_model, &QAbstractItemModel::modelReset, this, [this]()
     {
         if (m_delegate != nullptr)
@@ -437,89 +466,141 @@ CpuSensorTree::CpuSensorTree(QWidget* parent)
     setAcceptDrops(false);
     setFrameShape(QFrame::NoFrame);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
 
+    viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
     viewport()->installEventFilter(this);
 }
 
-void CpuSensorTree::beginScrolling()
+void CpuSensorTree::beginDrag(qreal y)
 {
-    if (m_scrolling)
-        return;
-
-    m_scrolling = true;
-    emit scrollingChanged(true);
+    m_pressed = true;
+    m_lastY = y;
+    m_pendingDragPixels = 0.0;
 }
 
-void CpuSensorTree::endScrolling()
+void CpuSensorTree::moveDrag(qreal y)
 {
-    if (!m_scrolling)
+    m_pendingDragPixels += y - m_lastY;
+    m_lastY = y;
+    const int rows = static_cast<int>(m_pendingDragPixels / kRowHeight);
+    if (rows == 0)
         return;
 
-    m_scrolling = false;
-    emit scrollingChanged(false);
+    m_pendingDragPixels -= rows * kRowHeight;
+    QScrollBar* bar = verticalScrollBar();
+    const int position = std::clamp(bar->value() - rows, bar->minimum(), bar->maximum());
+    if (position == bar->value())
+        return;
+
+    if (!m_scrolling)
+    {
+        m_scrolling = true;
+        emit scrollingChanged(true);
+    }
+    bar->setValue(position);
+}
+
+void CpuSensorTree::finishDrag()
+{
+    m_pressed = false;
+    m_touchPointId = -1;
+    if (m_scrolling)
+    {
+        m_scrolling = false;
+        emit scrollingChanged(false);
+    }
 }
 
 bool CpuSensorTree::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched != viewport() || event == nullptr)
+    if (watched != viewport())
         return QListView::eventFilter(watched, event);
 
-    if (event->type() == QEvent::MouseButtonPress)
+    switch (event->type())
     {
-        const auto* mouseEvent = static_cast<const QMouseEvent*>(event);
-        if (mouseEvent->button() != Qt::LeftButton)
-            return QListView::eventFilter(watched, event);
-
-        m_leftButtonPressed = true;
-        m_lastMouseY = mouseEvent->position().y();
-        m_pendingDragPixels = 0.0;
-        beginScrolling();
-        return true;
-    }
-
-    if (event->type() == QEvent::MouseMove && m_leftButtonPressed)
+    case QEvent::TouchBegin:
+    case QEvent::TouchUpdate:
+    case QEvent::TouchEnd:
     {
-        const auto* mouseEvent = static_cast<const QMouseEvent*>(event);
-        const qreal currentY = mouseEvent->position().y();
-        m_pendingDragPixels += currentY - m_lastMouseY;
-        m_lastMouseY = currentY;
-
-        const int rows = static_cast<int>(m_pendingDragPixels / static_cast<qreal>(kDragPixelsPerRow));
-        if (rows != 0)
+        const auto* touch = static_cast<QTouchEvent*>(event);
+        if (touch->points().size() != 1)
         {
-            QScrollBar* scrollBar = verticalScrollBar();
-            const int newValue = std::clamp(scrollBar->value() - rows, scrollBar->minimum(), scrollBar->maximum());
-            scrollBar->setValue(newValue);
-            m_pendingDragPixels -= rows * kDragPixelsPerRow;
+            finishDrag();
         }
-
+        else
+        {
+            const auto& point = touch->points().constFirst();
+            if (event->type() == QEvent::TouchBegin)
+            {
+                m_touchPointId = point.id();
+                beginDrag(point.position().y());
+            }
+            else if (m_pressed && point.id() == m_touchPointId)
+            {
+                moveDrag(point.position().y());
+            }
+            if (event->type() == QEvent::TouchEnd)
+                finishDrag();
+        }
+        event->accept();
         return true;
     }
-
-    if (event->type() == QEvent::MouseButtonRelease && m_leftButtonPressed)
+    case QEvent::TouchCancel:
+        finishDrag();
+        event->accept();
+        return true;
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonRelease:
     {
-        const auto* mouseEvent = static_cast<const QMouseEvent*>(event);
-        if (mouseEvent->button() == Qt::LeftButton)
-        {
-            m_leftButtonPressed = false;
-            m_lastMouseY = 0.0;
-            m_pendingDragPixels = 0.0;
-            endScrolling();
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        if (m_touchPointId != -1)
             return true;
-        }
-    }
+        if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton)
+            beginDrag(mouse->position().y());
+        else if (m_pressed && event->type() == QEvent::MouseMove)
+            moveDrag(mouse->position().y());
+        else if (m_pressed && mouse->button() == Qt::LeftButton)
+            finishDrag();
+        else
+            break;
 
-    if (event->type() == QEvent::UngrabMouse)
-    {
-        m_leftButtonPressed = false;
-        m_lastMouseY = 0.0;
-        m_pendingDragPixels = 0.0;
-        endScrolling();
+        return true;
+    }
+    case QEvent::UngrabMouse:
+        if (m_touchPointId == -1)
+            finishDrag();
+        break;
+    default:
+        break;
     }
 
     return QListView::eventFilter(watched, event);
+}
+
+void CpuSensorTree::dataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight, const QList<int>& roles)
+{
+    if (m_delegate != nullptr && topLeft.isValid() && bottomRight.isValid())
+        m_delegate->invalidateRows(topLeft.row(), bottomRight.row());
+
+    // 单纯更新数值不会改变行高和顺序，无需重新排布整张列表。
+    if (roles.contains(CpuSensorModel::ValueRole))
+        QAbstractItemView::dataChanged(topLeft, bottomRight, roles);
+    else
+        QListView::dataChanged(topLeft, bottomRight, roles);
+}
+
+void CpuSensorTree::paintEvent(QPaintEvent* event)
+{
+    QListView::paintEvent(event);
+    if (m_model->rowCount() == 0)
+    {
+        QPainter painter(viewport());
+        painter.setPen(QColor(theme::kTextSecondary));
+        painter.drawText(viewport()->rect(), Qt::AlignCenter, QStringLiteral("暂无传感器读数"));
+    }
 }
 
 void CpuSensorTree::changeEvent(QEvent* event)
@@ -528,6 +609,8 @@ void CpuSensorTree::changeEvent(QEvent* event)
 
     if (event == nullptr || m_delegate == nullptr)
         return;
+    if (event->type() == QEvent::ActivationChange && !isActiveWindow())
+        finishDrag();
 
     if (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         m_delegate->clearCache();
@@ -535,10 +618,7 @@ void CpuSensorTree::changeEvent(QEvent* event)
 
 void CpuSensorTree::hideEvent(QHideEvent* event)
 {
-    m_leftButtonPressed = false;
-    m_lastMouseY = 0.0;
-    m_pendingDragPixels = 0.0;
-    endScrolling();
+    finishDrag();
     QListView::hideEvent(event);
 }
 

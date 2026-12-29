@@ -13,8 +13,6 @@
 #include <QUrl>
 #include <QVariant>
 
-#include <algorithm>
-#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -58,47 +56,6 @@ bool responseLengthIsComplete(QNetworkReply* reply, const QByteArray& payload)
 
 } // namespace
 
-void MonitorService::HistoryBuffer::configure(QString newIdentifier, QString newUnit, int newCapacity)
-{
-    identifier = std::move(newIdentifier);
-    unit = std::move(newUnit);
-    capacity = std::max(0, newCapacity);
-    firstIndex = 0;
-    count = 0;
-    storage.clear();
-    storage.resize(capacity);
-}
-
-void MonitorService::HistoryBuffer::append(const HistoryPoint& point)
-{
-    if (capacity <= 0)
-        return;
-
-    if (count < capacity)
-    {
-        const int index = (firstIndex + count) % capacity;
-        storage[index] = point;
-        ++count;
-        return;
-    }
-
-    storage[firstIndex] = point;
-    firstIndex = (firstIndex + 1) % capacity;
-}
-
-QVector<HistoryPoint> MonitorService::HistoryBuffer::points() const
-{
-    QVector<HistoryPoint> orderedPoints;
-    orderedPoints.reserve(count);
-    for (int offset = 0; offset < count; ++offset)
-    {
-        const int index = (firstIndex + offset) % capacity;
-        orderedPoints.append(storage.at(index));
-    }
-
-    return orderedPoints;
-}
-
 MonitorService::MonitorService(AppConfig config, QObject* parent)
     : QObject(parent)
     , m_config(std::move(config))
@@ -128,7 +85,7 @@ MonitorService::MonitorService(AppConfig config, QObject* parent)
     connect(m_parserWorker, &LhmParserWorker::parseFailed, this, &MonitorService::handleParseFailed, Qt::QueuedConnection);
     m_parserThread.start();
 
-    initializeHistoryBuffers();
+    m_histories.reserve(8);
 }
 
 MonitorService::~MonitorService()
@@ -267,21 +224,22 @@ void MonitorService::handleParseSucceeded(quint64 requestSerial, const MonitorSn
         return;
 
     const ConnectionState previousState = m_latestSnapshot.connectionState;
-    m_latestSnapshot = snapshot;
-    m_latestSnapshot.connectionState = ConnectionState::Online;
-    m_latestSnapshot.receivedAt = QDateTime::currentDateTime();
+    MonitorSnapshot received = snapshot;
+    received.connectionState = ConnectionState::Online;
+    received.receivedAt = QDateTime::currentDateTime();
+    appendHistory(received);
+    m_latestSnapshot = std::move(received);
     m_consecutiveFailures = 0;
     m_lastFailureState = ConnectionState::Online;
     m_hasSuccessfulSnapshot = true;
     m_lastSuccessAgeTimer.start();
-    appendHistory(m_latestSnapshot);
 
     m_requestActive = false;
     if (previousState != ConnectionState::Online)
         emit connectionStateChanged(ConnectionState::Online);
 
     emit snapshotUpdated(m_latestSnapshot);
-    emit historyUpdated(historySeries());
+    emit historyUpdated(m_histories);
     scheduleNextRequest();
 }
 
@@ -321,67 +279,35 @@ void MonitorService::scheduleNextRequest()
         m_refreshTimer->start(m_config.refreshPeriodMs());
 }
 
-void MonitorService::initializeHistoryBuffers()
-{
-    struct HistoryDefinition
-    {
-        const char* identifier;
-        const char* unit;
-    };
-
-    static constexpr HistoryDefinition definitions[] = {
-        {history_id::kCpuPower, "W"},
-        {history_id::kCpuClock, "MHz"},
-        {history_id::kCpuTemperature, "°C"},
-        {history_id::kGpuPower, "W"},
-        {history_id::kGpuClock, "MHz"},
-        {history_id::kGpuTemperature, "°C"},
-        {history_id::kGpuMemoryUsed, "MB"},
-        {history_id::kMemoryUsed, "GB"}
-    };
-
-    m_historyBuffers.clear();
-    m_historyBuffers.reserve(static_cast<int>(std::size(definitions)));
-    for (const HistoryDefinition& definition : definitions)
-    {
-        HistoryBuffer buffer;
-        buffer.configure(QString::fromLatin1(definition.identifier), QString::fromUtf8(definition.unit), m_config.historySampleCapacity());
-        m_historyBuffers.append(std::move(buffer));
-    }
-}
-
 void MonitorService::appendHistory(const MonitorSnapshot& snapshot)
 {
-    if (m_historyBuffers.size() != 8)
-        return;
-
-    const QDateTime sampleTime = snapshot.receivedAt;
-    m_historyBuffers[0].append(HistoryPoint{sampleTime, snapshot.cpu.packagePower.value});
-    m_historyBuffers[1].append(HistoryPoint{sampleTime, snapshot.cpu.maximumPCoreClock.value});
-    m_historyBuffers[2].append(HistoryPoint{sampleTime, snapshot.cpu.coreMaximumTemperature.value});
-    m_historyBuffers[3].append(HistoryPoint{sampleTime, snapshot.gpu.packagePower.value});
-    m_historyBuffers[4].append(HistoryPoint{sampleTime, snapshot.gpu.coreClock.value});
-    m_historyBuffers[5].append(HistoryPoint{sampleTime, snapshot.gpu.coreTemperature.value});
-    m_historyBuffers[6].append(HistoryPoint{sampleTime, snapshot.gpu.memoryUsed.value});
-    m_historyBuffers[7].append(HistoryPoint{sampleTime, snapshot.memory.used.value});
-}
-
-QVector<HistorySeries> MonitorService::historySeries() const
-{
-    QVector<HistorySeries> histories;
-    histories.reserve(m_historyBuffers.size());
-    for (const HistoryBuffer& buffer : m_historyBuffers)
+    // 同一帧的所有指标共用毫秒时间戳，绘图时无需对每个点做本地时区转换。
+    const qint64 now = snapshot.receivedAt.toMSecsSinceEpoch();
+    const bool cpuChanged = snapshot.cpu.name != m_latestSnapshot.cpu.name;
+    const bool gpuChanged = snapshot.hasDiscreteGpu != m_latestSnapshot.hasDiscreteGpu || snapshot.gpu.name != m_latestSnapshot.gpu.name;
+    qsizetype index = 0;
+    const auto append = [&](const char* id, const MetricValue& metric, bool reset)
     {
-        HistorySeries history;
-        history.identifier = buffer.identifier;
-        history.unit = buffer.unit;
-        history.windowSeconds = m_config.historyWindowSeconds();
-        history.sampleIntervalMs = m_config.refreshPeriodMs();
-        history.points = buffer.points();
-        histories.append(std::move(history));
-    }
+        if (index == m_histories.size())
+            m_histories.append({QString::fromLatin1(id), metric.unit, m_config.historyWindowSeconds(), m_config.refreshPeriodMs(), {}});
 
-    return histories;
+        HistorySeries& history = m_histories[index++];
+        if (reset || history.unit != metric.unit)
+        {
+            history.points.clear();
+            history.unit = metric.unit;
+        }
+        history.append({now, metric.value}, m_config.historySampleCapacity());
+    };
+
+    append(history_id::kCpuPower, snapshot.cpu.packagePower, cpuChanged);
+    append(history_id::kCpuClock, snapshot.cpu.maximumPCoreClock, cpuChanged);
+    append(history_id::kCpuTemperature, snapshot.cpu.coreMaximumTemperature, cpuChanged);
+    append(history_id::kGpuPower, snapshot.gpu.packagePower, gpuChanged);
+    append(history_id::kGpuClock, snapshot.gpu.coreClock, gpuChanged);
+    append(history_id::kGpuTemperature, snapshot.gpu.coreTemperature, gpuChanged);
+    append(history_id::kGpuMemoryUsed, snapshot.gpu.memoryUsed, gpuChanged);
+    append(history_id::kMemoryUsed, snapshot.memory.used, false);
 }
 
 int MonitorService::currentDataAgeMs() const

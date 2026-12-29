@@ -4,13 +4,12 @@
 
 #include <QWidget>
 
-class QLabel;
-
 namespace monitor
 {
 
 class DetailHeader;
 class HistoryChart;
+class MemoryUsage;
 
 class MemoryDetailPage final : public QWidget
 {
@@ -20,17 +19,15 @@ public:
     explicit MemoryDetailPage(QWidget* parent = nullptr);
     ~MemoryDetailPage() override = default;
 
-    void setSnapshot(const MemorySnapshot& snapshot);
-    void appendHistorySeries(const QVector<HistorySeries>& histories);
+    void setSnapshot(const MonitorSnapshot& snapshot, const QVector<HistorySeries>& histories);
 
 signals:
     void backRequested();
 
 private:
     DetailHeader* m_header{nullptr};
-    QLabel* m_memoryValueLabel{nullptr};
+    MemoryUsage* m_memoryUsage{nullptr};
     HistoryChart* m_memoryChart{nullptr};
-    MemorySnapshot m_snapshot;
 };
 
 } // namespace monitor

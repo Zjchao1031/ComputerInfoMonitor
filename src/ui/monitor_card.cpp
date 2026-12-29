@@ -1,73 +1,75 @@
 #include "ui/monitor_card.h"
 
+#include "ui/elided_label.h"
+
+#include <QHBoxLayout>
 #include <QLabel>
-#include <QMouseEvent>
-#include <QStringLiteral>
-#include <QStyle>
 #include <QVBoxLayout>
 
 namespace monitor
 {
 
 MonitorCard::MonitorCard(const QString& title, QWidget* parent)
-    : QFrame(parent)
+    : TouchToolButton(parent)
 {
     setObjectName(QStringLiteral("monitorCard"));
-    setFrameShape(QFrame::NoFrame);
+    setAccessibleName(title);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-    auto* cardLayout = new QVBoxLayout(this);
-    cardLayout->setContentsMargins(4, 4, 4, 4);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(10, 7, 10, 7);
+    auto* content = new QWidget(this);
+    content->setAttribute(Qt::WA_TransparentForMouseEvents);
+    layout->addWidget(content);
+
+    auto* cardLayout = new QVBoxLayout(content);
+    cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(4);
 
-    auto* titleLabel = new QLabel(title, this);
+    auto* heading = new QHBoxLayout();
+    auto* titleLabel = new QLabel(title, content);
     titleLabel->setObjectName(QStringLiteral("cardTitle"));
-    cardLayout->addWidget(titleLabel);
+    heading->addWidget(titleLabel, 1);
+    m_arrowLabel = new QLabel(QStringLiteral("→"), content);
+    m_arrowLabel->setObjectName(QStringLiteral("cardArrow"));
+    heading->addWidget(m_arrowLabel);
+    cardLayout->addLayout(heading);
 
-    m_hardwareNameLabel = new QLabel(this);
+    m_hardwareNameLabel = new ElidedLabel(content);
     m_hardwareNameLabel->setObjectName(QStringLiteral("hardwareName"));
-    m_hardwareNameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_hardwareNameLabel->hide();
     cardLayout->addWidget(m_hardwareNameLabel);
 
-    auto* separator = new QFrame(this);
+    auto* separator = new QFrame(content);
     separator->setObjectName(QStringLiteral("cardSeparator"));
-    separator->setFrameShape(QFrame::NoFrame);
     cardLayout->addWidget(separator);
 
     m_bodyLayout = new QVBoxLayout();
     m_bodyLayout->setContentsMargins(0, 0, 0, 0);
     m_bodyLayout->setSpacing(4);
     cardLayout->addLayout(m_bodyLayout, 1);
+    setCursor(Qt::PointingHandCursor);
 }
 
 void MonitorCard::setHardwareName(const QString& name)
 {
-    m_hardwareNameLabel->setText(name);
+    m_hardwareNameLabel->setFullText(name);
     m_hardwareNameLabel->setVisible(!name.isEmpty());
 }
 
 void MonitorCard::setInteractive(bool interactive)
 {
-    setProperty("interactive", interactive);
-    setFocusPolicy(Qt::NoFocus);
+    if (isEnabled() == interactive)
+        return;
+
+    setEnabled(interactive);
+    m_arrowLabel->setVisible(interactive);
     setCursor(interactive ? Qt::PointingHandCursor : Qt::ArrowCursor);
-    setAttribute(Qt::WA_Hover, interactive);
-    style()->unpolish(this);
-    style()->polish(this);
-    update();
 }
 
 QVBoxLayout* MonitorCard::bodyLayout() const noexcept
 {
     return m_bodyLayout;
-}
-
-void MonitorCard::mouseReleaseEvent(QMouseEvent* event)
-{
-    if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()))
-        emit activated();
-
-    QFrame::mouseReleaseEvent(event);
 }
 
 } // namespace monitor

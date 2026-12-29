@@ -23,7 +23,7 @@ namespace monitor
 
 inline const HistorySeries* findHistorySeries(const QVector<HistorySeries>& histories, const char* identifier)
 {
-    const QString requestedIdentifier = QString::fromLatin1(identifier);
+    const QLatin1StringView requestedIdentifier(identifier);
     for (const HistorySeries& history : histories)
     {
         if (history.identifier == requestedIdentifier)

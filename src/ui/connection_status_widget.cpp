@@ -49,9 +49,19 @@ void setConnectionTone(QWidget* widget, const QString& tone)
 ConnectionStatusWidget::ConnectionStatusWidget(QWidget* parent)
     : QWidget(parent)
 {
+    setObjectName(QStringLiteral("connectionStatus"));
+    setAttribute(Qt::WA_StyledBackground);
+    setFixedHeight(32);
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setContentsMargins(10, 0, 10, 0);
     layout->setSpacing(8);
+
+    m_lastUpdatedLabel = new QLabel(this);
+    m_lastUpdatedLabel->setObjectName(QStringLiteral("lastUpdated"));
+    m_lastUpdatedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_lastUpdatedLabel->setFixedSize(120, 24);
+    layout->addWidget(m_lastUpdatedLabel);
+    layout->addSpacing(6);
 
     m_dotLabel = new QLabel(this);
     m_dotLabel->setObjectName(QStringLiteral("connectionDot"));
@@ -64,8 +74,21 @@ ConnectionStatusWidget::ConnectionStatusWidget(QWidget* parent)
     layout->addWidget(m_stateLabel);
 }
 
-void ConnectionStatusWidget::setStatus(ConnectionState state)
+void ConnectionStatusWidget::setSnapshot(const MonitorSnapshot& snapshot)
 {
+    const ConnectionState state = snapshot.connectionState;
+    if (snapshot.receivedAt.isValid())
+    {
+        const QString time = snapshot.receivedAt.toString(QStringLiteral("HH:mm:ss"));
+        m_lastUpdatedLabel->setText(state == ConnectionState::Online
+            ? QStringLiteral("更新 %1").arg(time)
+            : QStringLiteral("上次数据 %1").arg(time));
+    }
+    else
+    {
+        m_lastUpdatedLabel->setText(QStringLiteral("暂无数据"));
+    }
+
     if (!m_hasState || state != m_state)
     {
         m_state = state;
@@ -74,6 +97,7 @@ void ConnectionStatusWidget::setStatus(ConnectionState state)
         const QString tone = connectionTone(state);
         m_stateLabel->setText(theme::connectionStateText(state));
         setConnectionTone(m_dotLabel, tone);
+        setConnectionTone(m_stateLabel, tone);
     }
 }
 

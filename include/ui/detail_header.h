@@ -1,11 +1,14 @@
 #pragma once
 
-#include <QWidget>
+#include "model/monitor_snapshot.h"
 
-class QLabel;
+#include <QWidget>
 
 namespace monitor
 {
+
+class ConnectionStatusWidget;
+class ElidedLabel;
 
 class DetailHeader final : public QWidget
 {
@@ -15,13 +18,14 @@ public:
     explicit DetailHeader(QWidget* parent = nullptr);
     ~DetailHeader() override = default;
 
-    void setTitle(const QString& title);
+    void setSnapshot(const QString& title, const MonitorSnapshot& snapshot);
 
 signals:
     void backRequested();
 
 private:
-    QLabel* m_titleLabel{nullptr};
+    ElidedLabel* m_titleLabel{nullptr};
+    ConnectionStatusWidget* m_connectionStatus{nullptr};
 };
 
 } // namespace monitor

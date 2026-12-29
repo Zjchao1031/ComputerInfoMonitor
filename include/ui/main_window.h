@@ -2,7 +2,6 @@
 
 #include "model/monitor_snapshot.h"
 
-#include <QDateTime>
 #include <QMainWindow>
 #include <QVector>
 
@@ -66,8 +65,7 @@ private:
     GpuDetailPage* m_gpuDetailPage{nullptr};
     MemoryDetailPage* m_memoryDetailPage{nullptr};
     MonitorSnapshot m_latestSnapshot;
-    QVector<HistorySeries> m_pendingHistories;
-    QDateTime m_historyResumeTime;
+    QVector<HistorySeries> m_histories;
     std::array<bool, static_cast<std::size_t>(PageId::Count)> m_pageDirty{false, false, false, false};
     bool m_pageRefreshScheduled{false};
     bool m_shutdownRequested{false};

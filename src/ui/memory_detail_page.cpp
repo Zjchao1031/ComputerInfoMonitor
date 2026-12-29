@@ -7,7 +7,6 @@
 #include "ui/theme.h"
 
 #include <QColor>
-#include <QLabel>
 #include <QStringLiteral>
 #include <QVBoxLayout>
 
@@ -24,30 +23,23 @@ MemoryDetailPage::MemoryDetailPage(QWidget* parent)
     rootLayout->setSpacing(4);
 
     m_header = new DetailHeader(this);
-    m_header->setTitle(QStringLiteral("内存"));
     rootLayout->addWidget(m_header);
     connect(m_header, &DetailHeader::backRequested, this, &MemoryDetailPage::backRequested);
 
-    m_memoryValueLabel = new QLabel(this);
-    m_memoryValueLabel->setObjectName(QStringLiteral("memoryDetailValue"));
-    m_memoryValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    rootLayout->addWidget(m_memoryValueLabel);
+    m_memoryUsage = new MemoryUsage(this);
+    m_memoryUsage->setObjectName(QStringLiteral("memoryDetail"));
+    rootLayout->addWidget(m_memoryUsage);
+    rootLayout->addSpacing(12);
 
-    m_memoryChart = new HistoryChart(QStringLiteral("内存已使用容量"), QColor(theme::kAccentYellow), 1, this);
+    m_memoryChart = new HistoryChart(QStringLiteral("已用内存 (GB)"), QColor(theme::kAccentYellow), 1, this);
     rootLayout->addWidget(m_memoryChart, 1);
 }
 
-void MemoryDetailPage::setSnapshot(const MemorySnapshot& snapshot)
+void MemoryDetailPage::setSnapshot(const MonitorSnapshot& snapshot, const QVector<HistorySeries>& histories)
 {
-    m_snapshot = snapshot;
-    m_memoryValueLabel->setText(formatMemoryUsage(snapshot));
-}
-
-void MemoryDetailPage::appendHistorySeries(const QVector<HistorySeries>& histories)
-{
-    const HistorySeries* history = findHistorySeries(histories, history_id::kMemoryUsed);
-    if (history != nullptr)
-        m_memoryChart->appendData(*history, m_snapshot.used);
+    m_header->setSnapshot(QStringLiteral("内存"), snapshot);
+    m_memoryUsage->setSnapshot(snapshot.memory);
+    m_memoryChart->setData(findHistorySeries(histories, history_id::kMemoryUsed));
 }
 
 } // namespace monitor

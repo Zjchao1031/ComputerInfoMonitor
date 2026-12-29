@@ -8,7 +8,6 @@
 
 #include <QCloseEvent>
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QPalette>
@@ -20,8 +19,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
-
-#include <utility>
 
 namespace monitor
 {
@@ -59,46 +56,6 @@ constexpr int kSafeAreaLeft = 180;
 constexpr int kSafeAreaTop = 29;
 constexpr int kSafeAreaRight = 180;
 constexpr int kSafeAreaBottom = 82;
-
-QVector<HistorySeries> historySeriesAfter(const QVector<HistorySeries>& histories, const QDateTime& cutoff)
-{
-    QVector<HistorySeries> selectedHistories;
-    selectedHistories.reserve(histories.size());
-    for (const HistorySeries& history : histories)
-    {
-        QVector<HistoryPoint> selectedPoints;
-        selectedPoints.reserve(history.points.size());
-        for (const HistoryPoint& point : history.points)
-        {
-            if (point.sampleTime.isValid() && point.sampleTime > cutoff)
-                selectedPoints.append(point);
-        }
-
-        if (selectedPoints.isEmpty())
-            continue;
-
-        HistorySeries selectedHistory = history;
-        selectedHistory.points = std::move(selectedPoints);
-        selectedHistories.append(std::move(selectedHistory));
-    }
-
-    return selectedHistories;
-}
-
-QDateTime latestHistorySampleTime(const QVector<HistorySeries>& histories)
-{
-    QDateTime latestSampleTime;
-    for (const HistorySeries& history : histories)
-    {
-        for (const HistoryPoint& point : history.points)
-        {
-            if (point.sampleTime.isValid() && (!latestSampleTime.isValid() || point.sampleTime > latestSampleTime))
-                latestSampleTime = point.sampleTime;
-        }
-    }
-
-    return latestSampleTime;
-}
 
 } // namespace
 
@@ -161,14 +118,9 @@ void MainWindow::setSnapshot(const MonitorSnapshot& snapshot)
 
 void MainWindow::setHistorySeries(const QVector<HistorySeries>& histories)
 {
-    const PageId page = currentPageId();
-    if (page != PageId::Cpu && page != PageId::Gpu && page != PageId::Memory)
-        return;
-    if (!m_historyResumeTime.isValid())
-        return;
-
-    m_pendingHistories = historySeriesAfter(histories, m_historyResumeTime);
-    if (m_pendingHistories.isEmpty())
+    // 保存隐式共享的完整窗口，切页时可立即显示最近一段采样，隐藏页不重绘。
+    m_histories = histories;
+    if (currentPageId() == PageId::Dashboard)
         return;
 
     markCurrentPageDirty();
@@ -224,7 +176,8 @@ void MainWindow::showCpuDetailPage()
 
 void MainWindow::showGpuDetailPage()
 {
-    showPage(m_gpuDetailPage);
+    if (m_latestSnapshot.hasDiscreteGpu)
+        showPage(m_gpuDetailPage);
 }
 
 void MainWindow::showMemoryDetailPage()
@@ -235,16 +188,6 @@ void MainWindow::showMemoryDetailPage()
 void MainWindow::handleCurrentPageChanged(int index)
 {
     setPageUpdatesEnabled(index);
-    m_pendingHistories.clear();
-    m_historyResumeTime = QDateTime{};
-
-    const PageId page = currentPageId();
-    if (page == PageId::Cpu || page == PageId::Gpu || page == PageId::Memory)
-    {
-        // 以进入详情页时的最新采样时间为基线，避免补绘停留在主页面期间产生的历史点。
-        m_historyResumeTime = m_latestSnapshot.receivedAt.isValid() ? m_latestSnapshot.receivedAt : QDateTime::currentDateTime();
-    }
-
     refreshCurrentPage();
 }
 
@@ -307,31 +250,13 @@ void MainWindow::refreshPage(PageId page)
         m_dashboardPage->setSnapshot(m_latestSnapshot);
         break;
     case PageId::Cpu:
-        m_cpuDetailPage->setSnapshot(m_latestSnapshot.cpu);
-        if (!m_pendingHistories.isEmpty())
-        {
-            m_historyResumeTime = latestHistorySampleTime(m_pendingHistories);
-            m_cpuDetailPage->appendHistorySeries(m_pendingHistories);
-            m_pendingHistories.clear();
-        }
+        m_cpuDetailPage->setSnapshot(m_latestSnapshot, m_histories);
         break;
     case PageId::Gpu:
-        m_gpuDetailPage->setSnapshot(m_latestSnapshot.gpu);
-        if (!m_pendingHistories.isEmpty())
-        {
-            m_historyResumeTime = latestHistorySampleTime(m_pendingHistories);
-            m_gpuDetailPage->appendHistorySeries(m_pendingHistories);
-            m_pendingHistories.clear();
-        }
+        m_gpuDetailPage->setSnapshot(m_latestSnapshot, m_histories);
         break;
     case PageId::Memory:
-        m_memoryDetailPage->setSnapshot(m_latestSnapshot.memory);
-        if (!m_pendingHistories.isEmpty())
-        {
-            m_historyResumeTime = latestHistorySampleTime(m_pendingHistories);
-            m_memoryDetailPage->appendHistorySeries(m_pendingHistories);
-            m_pendingHistories.clear();
-        }
+        m_memoryDetailPage->setSnapshot(m_latestSnapshot, m_histories);
         break;
     case PageId::Count:
         break;

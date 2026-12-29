@@ -19,8 +19,7 @@ public:
     explicit CpuDetailPage(QWidget* parent = nullptr);
     ~CpuDetailPage() override = default;
 
-    void setSnapshot(const CpuSnapshot& snapshot);
-    void appendHistorySeries(const QVector<HistorySeries>& histories);
+    void setSnapshot(const MonitorSnapshot& snapshot, const QVector<HistorySeries>& histories);
 
 signals:
     void backRequested();
@@ -33,7 +32,8 @@ private:
     HistoryChart* m_clockChart{nullptr};
     HistoryChart* m_temperatureChart{nullptr};
     CpuSensorTree* m_sensorTree{nullptr};
-    CpuSnapshot m_snapshot;
+    QVector<SensorGroup> m_pendingGroups;
+    bool m_hasPendingGroups{false};
     bool m_sensorUpdatesPaused{false};
 };
 
