@@ -13,6 +13,7 @@
 #include <QUrl>
 #include <QVariant>
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -22,7 +23,7 @@ namespace monitor
 namespace
 {
 
-constexpr int kConnectionStateRefreshPeriodMs = 250;
+constexpr int kReferenceRefreshPeriodMs = 500;
 
 ConnectionState connectionStateForNetworkError(QNetworkReply::NetworkError error)
 {
@@ -68,7 +69,8 @@ MonitorService::MonitorService(AppConfig config, QObject* parent)
     m_refreshTimer->setSingleShot(true);
     m_connectionTimeoutTimer->setSingleShot(true);
     m_readTimeoutTimer->setSingleShot(true);
-    m_statusTimer->setInterval(kConnectionStateRefreshPeriodMs);
+    m_statusTimer->setSingleShot(true);
+    m_statusTimer->setTimerType(Qt::PreciseTimer);
 
     connect(m_refreshTimer, &QTimer::timeout, this, &MonitorService::startRequest);
     connect(m_connectionTimeoutTimer, &QTimer::timeout, this, &MonitorService::handleConnectionTimeout);
@@ -114,7 +116,7 @@ void MonitorService::start()
         return;
 
     m_started = true;
-    m_statusTimer->start();
+    updateConnectionState();
     startRequest();
 }
 
@@ -231,10 +233,10 @@ void MonitorService::handleParseSucceeded(quint64 requestSerial, const MonitorSn
     m_latestSnapshot = std::move(received);
     m_consecutiveFailures = 0;
     m_lastFailureState = ConnectionState::Online;
-    m_hasSuccessfulSnapshot = true;
     m_lastSuccessAgeTimer.start();
 
     m_requestActive = false;
+    updateConnectionState();
     if (previousState != ConnectionState::Online)
         emit connectionStateChanged(ConnectionState::Online);
 
@@ -310,34 +312,38 @@ void MonitorService::appendHistory(const MonitorSnapshot& snapshot)
     append(history_id::kMemoryUsed, snapshot.memory.used, false);
 }
 
-int MonitorService::currentDataAgeMs() const
-{
-    if (!m_hasSuccessfulSnapshot || !m_lastSuccessAgeTimer.isValid())
-        return -1;
-
-    const qint64 age = m_lastSuccessAgeTimer.elapsed();
-    if (age > static_cast<qint64>(std::numeric_limits<int>::max()))
-        return std::numeric_limits<int>::max();
-
-    return static_cast<int>(age);
-}
-
 void MonitorService::updateConnectionState()
 {
     if (!m_started)
         return;
 
-    const int dataAgeMs = currentDataAgeMs();
+    // 成功后才安排下一次轮询。慢刷新多出的计划等待不算延迟，默认及更快周期保留原阈值。
+    const qint64 extraWait = std::max(0, m_config.refreshPeriodMs() - kReferenceRefreshPeriodMs);
+    const qint64 delayedAt = extraWait + fixed::kDelayedDataThresholdMs;
+    const qint64 offlineAt = extraWait + fixed::kOfflineDataThresholdMs;
+    const qint64 age = m_lastSuccessAgeTimer.isValid() ? m_lastSuccessAgeTimer.elapsed() : -1;
     ConnectionState desiredState = ConnectionState::Starting;
 
-    if (m_consecutiveFailures >= 5 || (m_hasSuccessfulSnapshot && dataAgeMs >= fixed::kOfflineDataThresholdMs))
+    if (m_consecutiveFailures >= 5 || age >= offlineAt)
         desiredState = ConnectionState::Offline;
-    else if (m_consecutiveFailures >= 3 || (m_hasSuccessfulSnapshot && dataAgeMs >= fixed::kDelayedDataThresholdMs))
+    else if (m_consecutiveFailures >= 3 || age >= delayedAt)
         desiredState = ConnectionState::Delayed;
     else if (m_consecutiveFailures > 0)
         desiredState = m_lastFailureState;
-    else if (m_hasSuccessfulSnapshot)
+    else if (age >= 0)
         desiredState = ConnectionState::Online;
+
+    // 请求完成时会立即重评。空闲期间只在下一个可能改变显示状态的时刻检查。
+    if (age >= 0 && desiredState != ConnectionState::Offline)
+    {
+        const qint64 next = desiredState == ConnectionState::Delayed ? offlineAt : delayedAt;
+        const auto wait = std::min<qint64>(next - age, std::numeric_limits<int>::max());
+        m_statusTimer->start(static_cast<int>(wait));
+    }
+    else
+    {
+        m_statusTimer->stop();
+    }
 
     if (desiredState == m_latestSnapshot.connectionState)
         return;

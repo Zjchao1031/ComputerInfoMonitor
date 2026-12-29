@@ -49,7 +49,6 @@ private:
     [[nodiscard]] bool isActiveRequest(quint64 requestSerial) const;
     void scheduleNextRequest();
     void appendHistory(const MonitorSnapshot& snapshot);
-    [[nodiscard]] int currentDataAgeMs() const;
     void updateConnectionState();
 
     AppConfig m_config;
@@ -72,7 +71,6 @@ private:
     bool m_requestActive{false};
     bool m_responseHeadersReceived{false};
     bool m_terminalFailureHandled{false};
-    bool m_hasSuccessfulSnapshot{false};
 };
 
 } // namespace monitor

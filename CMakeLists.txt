@@ -85,6 +85,10 @@ if(BUILD_TESTING)
     add_executable(monitor-ui-tests tests/ui_tests.cpp)
     target_link_libraries(monitor-ui-tests PRIVATE monitor-components)
     add_test(NAME monitor-ui COMMAND monitor-ui-tests -platform offscreen)
+    add_executable(monitor-status-tests tests/status_tests.cpp)
+    target_link_libraries(monitor-status-tests PRIVATE monitor-components)
+    add_test(NAME monitor-status COMMAND monitor-status-tests)
+    set_tests_properties(monitor-status PROPERTIES TIMEOUT 18)
 endif()
 
 set_target_properties(computer-info-monitor PROPERTIES
