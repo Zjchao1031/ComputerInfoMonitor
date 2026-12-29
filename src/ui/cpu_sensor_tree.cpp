@@ -503,7 +503,10 @@ void CpuSensorTree::moveDrag(qreal y)
 {
     m_pendingDragPixels += y - m_lastY;
     m_lastY = y;
-    const int rows = static_cast<int>(m_pendingDragPixels / kRowHeight);
+    // 分数缩放下整行位移可能略小于整数，只有浮点误差范围内才吸附到整行。
+    const qreal distance = m_pendingDragPixels / kRowHeight;
+    const qreal nearest = std::round(distance);
+    const int rows = static_cast<int>(qFuzzyCompare(distance, nearest) ? nearest : distance);
     if (rows == 0)
         return;
 
@@ -571,11 +574,11 @@ bool CpuSensorTree::eventFilter(QObject* watched, QEvent* event)
             if (event->type() == QEvent::TouchBegin)
             {
                 m_touchPointId = point.id();
-                beginDrag(point.position().y());
+                beginDrag(viewport()->mapFromGlobal(point.globalPosition()).y());
             }
             else if (m_pressed && point.id() == m_touchPointId)
             {
-                moveDrag(point.position().y());
+                moveDrag(viewport()->mapFromGlobal(point.globalPosition()).y());
             }
             if (event->type() == QEvent::TouchEnd)
                 finishDrag();

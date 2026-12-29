@@ -28,7 +28,7 @@ bool TouchToolButton::event(QEvent* event)
         else
         {
             const auto& point = touch->points().constFirst();
-            const bool inside = rect().contains(point.position().toPoint());
+            const bool inside = rect().contains(mapFromGlobal(point.globalPosition()).toPoint());
             if (event->type() == QEvent::TouchBegin && inside)
                 m_touchPointId = point.id();
 

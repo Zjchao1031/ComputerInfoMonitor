@@ -3,6 +3,7 @@
 #include "model/monitor_snapshot.h"
 
 #include <QMainWindow>
+#include <QPointer>
 #include <QVector>
 
 #include <array>
@@ -11,6 +12,9 @@
 class QStackedWidget;
 class QWidget;
 class QCloseEvent;
+class QPointingDevice;
+class QShowEvent;
+class QTouchEvent;
 
 namespace monitor
 {
@@ -34,6 +38,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     enum class PageId : std::size_t
@@ -46,6 +52,8 @@ private:
     };
 
     void showPage(QWidget* page);
+    void cancelTouch(const QPointingDevice* device);
+    bool handleWindowTouch(QTouchEvent* event);
     void showDashboardPage();
     void showCpuDetailPage();
     void showGpuDetailPage();
@@ -70,6 +78,9 @@ private:
     bool m_pageRefreshScheduled{false};
     bool m_shutdownRequested{false};
     bool m_shutdownPrepared{false};
+    QPointer<QWidget> m_touchTarget;
+    bool m_multiTouch{false};
+    bool m_synthesizedMouseDown{false};
 };
 
 } // namespace monitor

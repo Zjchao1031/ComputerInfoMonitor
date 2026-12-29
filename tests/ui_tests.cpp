@@ -10,6 +10,8 @@
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QTouchEvent>
+#include <QWindow>
 
 #include <cstdlib>
 #include <limits>
@@ -401,6 +403,69 @@ void testReadings()
     check(update()->text() == theme::connectionStateText(ConnectionState::Offline), "empty readings obscured offline status");
 }
 
+void testCrossCardTouch()
+{
+    MainWindow window;
+    window.show();
+    window.setSnapshot(sample());
+    flushEvents();
+    auto* stack = window.findChild<QStackedWidget*>();
+    MonitorCard* cpu = nullptr;
+    MonitorCard* gpu = nullptr;
+    for (auto* card : stack->widget(0)->findChildren<MonitorCard*>())
+    {
+        if (card->accessibleName() == QStringLiteral("CPU"))
+            cpu = card;
+        if (card->accessibleName() == QStringLiteral("GPU"))
+            gpu = card;
+    }
+    check(cpu && gpu, "missing touch targets");
+
+    // 同一帧中的触点到达各个子控件之前，需要在窗口层识别多指操作。
+    using State = QEventPoint::State;
+    QPointingDevice device(QStringLiteral("test"), 42, QInputDevice::DeviceType::TouchScreen,
+        QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 5, 0);
+    const auto point = [&](int id, QWidget* card, State state)
+    {
+        const QPoint position = card->rect().center();
+        return QEventPoint(id, state, card->mapTo(&window, position), card->mapToGlobal(position));
+    };
+    const auto send = [&](QEvent::Type type, const QList<QEventPoint>& points)
+    {
+        QTouchEvent event(type, &device, Qt::NoModifier, points);
+        QApplication::sendEvent(window.windowHandle(), &event);
+    };
+    send(QEvent::TouchBegin, {point(1, cpu, State::Pressed)});
+    check(cpu->isDown(), "first touch failed");
+    send(QEvent::TouchUpdate, {point(1, cpu, State::Stationary), point(2, gpu, State::Pressed)});
+    check(!cpu->isDown() && !gpu->isDown(), "cross-card touch kept a button pressed");
+    send(QEvent::TouchEnd, {point(1, cpu, State::Released), point(2, gpu, State::Released)});
+    check(stack->currentIndex() == 0, "two fingers triggered navigation");
+    send(QEvent::TouchBegin, {point(1, gpu, State::Pressed)});
+    check(gpu->isDown(), "new touch after cancellation failed");
+    send(QEvent::TouchCancel, {});
+    check(!gpu->isDown(), "native cancellation left a pressed button");
+    send(QEvent::TouchBegin, {point(1, cpu, State::Pressed)});
+    send(QEvent::TouchEnd, {point(1, cpu, State::Released)});
+    check(stack->currentIndex() == 1, "reusing a cancelled touch ID lost the next click");
+
+    flushEvents();
+    auto* tree = window.findChild<CpuSensorTree*>();
+    auto* viewport = tree->viewport();
+    check(tree->verticalScrollBar()->maximum() >= 5, "touch test needs five scrollable rows");
+    const auto drag = [&](State state, double y)
+    {
+        const QPointF local(20.0, y);
+        return QEventPoint(1, state, viewport->mapTo(&window, local), viewport->mapToGlobal(local));
+    };
+    send(QEvent::TouchBegin, {drag(State::Pressed, 249.66666666666663)});
+    send(QEvent::TouchEnd, {drag(State::Released, 149.66666666666666)});
+    check(tree->verticalScrollBar()->value() == 5, "fractional display scaling lost a row");
+    send(QEvent::TouchBegin, {drag(State::Pressed, 100.0)});
+    send(QEvent::TouchEnd, {drag(State::Released, 119.9)});
+    check(tree->verticalScrollBar()->value() == 5, "short drag rounded up to a full row");
+}
+
 void testDeepScroll()
 {
     CpuSensorTree tree;
@@ -461,6 +526,7 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     testEmptyHistory();
     testReadings();
+    testCrossCardTouch();
     testDeepScroll();
     testHistoryWindow();
     testChartGaps();
