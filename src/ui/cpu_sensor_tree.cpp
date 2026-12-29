@@ -494,6 +494,10 @@ CpuSensorTree::CpuSensorTree(QWidget* parent)
 
     viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
     viewport()->installEventFilter(this);
+    auto* bar = verticalScrollBar();
+    bar->installEventFilter(this);
+    connect(bar, &QScrollBar::sliderPressed, this, &CpuSensorTree::updateScrolling);
+    connect(bar, &QScrollBar::sliderReleased, this, &CpuSensorTree::updateScrolling);
 }
 
 void CpuSensorTree::beginDrag(qreal y)
@@ -517,10 +521,10 @@ void CpuSensorTree::moveDrag(qreal y)
     if (position == bar->value())
         return;
 
-    if (!m_scrolling)
+    if (!m_dragMoved)
     {
-        m_scrolling = true;
-        emit scrollingChanged(true);
+        m_dragMoved = true;
+        updateScrolling();
     }
     bar->setValue(position);
 }
@@ -529,15 +533,32 @@ void CpuSensorTree::finishDrag()
 {
     m_pressed = false;
     m_touchPointId = -1;
-    if (m_scrolling)
-    {
-        m_scrolling = false;
-        emit scrollingChanged(false);
-    }
+    m_dragMoved = false;
+    updateScrolling();
+}
+
+void CpuSensorTree::updateScrolling()
+{
+    const bool scrolling = m_dragMoved || verticalScrollBar()->isSliderDown();
+    if (scrolling == m_scrolling)
+        return;
+
+    m_scrolling = scrolling;
+    emit scrollingChanged(scrolling);
+}
+
+void CpuSensorTree::cancelScrolling()
+{
+    verticalScrollBar()->setSliderDown(false);
+    finishDrag();
 }
 
 bool CpuSensorTree::eventFilter(QObject* watched, QEvent* event)
 {
+    if ((event->type() == QEvent::WindowDeactivate && (watched == viewport() || watched == verticalScrollBar()))
+        || (event->type() == QEvent::UngrabMouse && watched == verticalScrollBar()))
+        cancelScrolling();
+
     if (watched != viewport())
         return QListView::eventFilter(watched, event);
 
@@ -632,27 +653,25 @@ void CpuSensorTree::changeEvent(QEvent* event)
 
     if (event == nullptr || m_delegate == nullptr)
         return;
-    if (event->type() == QEvent::ActivationChange && !isActiveWindow())
-        finishDrag();
-
     if (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         m_delegate->clearCache();
 }
 
 void CpuSensorTree::hideEvent(QHideEvent* event)
 {
-    finishDrag();
+    cancelScrolling();
     QListView::hideEvent(event);
 }
 
 void CpuSensorTree::setGroups(const QVector<SensorGroup>& groups)
 {
     const auto position = m_model->setGroups(groups, verticalScrollBar()->value());
-    if (!position || *position == 0)
+    if (!position)
         return;
 
     // 等滚动范围完整后立即恢复，避免延迟回调覆盖用户下一次拖动。
-    doItemsLayout();
+    if (*position != 0)
+        doItemsLayout();
     verticalScrollBar()->setValue(*position);
 }
 

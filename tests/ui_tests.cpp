@@ -186,6 +186,26 @@ void testSensorUpdates()
     QEvent cancel(QEvent::UngrabMouse);
     QApplication::sendEvent(viewport, &cancel);
     check(value().contains(QStringLiteral("5.0 °C")), "cancel did not resume sensor updates");
+    auto* bar = tree->verticalScrollBar();
+    bar->setSliderDown(true);
+    update(6.0);
+    check(value().contains(QStringLiteral("5.0 °C")), "updates changed list while holding scrollbar");
+    bar->setSliderDown(false);
+    check(value().contains(QStringLiteral("6.0 °C")), "scrollbar release did not resume updates");
+    bar->setSliderDown(true);
+    update(7.0);
+    stack->setCurrentIndex(0);
+    stack->setCurrentIndex(1);
+    update(8.0);
+    check(!bar->isSliderDown() && value().contains(QStringLiteral("8.0 °C")), "page switch left slider active");
+    for (auto type : {QEvent::UngrabMouse, QEvent::WindowDeactivate})
+    {
+        bar->setSliderDown(true);
+        QEvent event(type);
+        QApplication::sendEvent(bar, &event);
+        check(!bar->isSliderDown(), "cancelled scrollbar kept blocking updates");
+    }
+
     snapshot.cpu.sensorGroups[0].sensors.last().name = QStringLiteral("E-Core #1");
     window.setSnapshot(snapshot);
     flushEvents();
@@ -339,6 +359,9 @@ void testDeepScroll()
     tree.setGroups({group, other});
     flushEvents();
     check(firstVisible() == heading, "group heading scrolled away after removal");
+    tree.setGroups({other});
+    flushEvents();
+    check(bar->value() == 0 && firstVisible() == heading, "first group lost its heading when prior group disappeared");
 
     group.sensors.resize(8);
     tree.setGroups({group});

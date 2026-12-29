@@ -37,6 +37,8 @@ private:
     void beginDrag(qreal y);
     void moveDrag(qreal y);
     void finishDrag();
+    void updateScrolling();
+    void cancelScrolling();
 
     CpuSensorModel* m_model{nullptr};
     SensorRowDelegate* m_delegate{nullptr};
@@ -44,6 +46,7 @@ private:
     qreal m_lastY{0.0};
     qreal m_pendingDragPixels{0.0};
     bool m_pressed{false};
+    bool m_dragMoved{false};
     bool m_scrolling{false};
 };
 
