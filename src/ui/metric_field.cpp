@@ -19,7 +19,7 @@ QString formatMemoryUsage(const MemorySnapshot& snapshot)
     const auto formatted = [](const MetricValue& metric)
     {
         return hasReading(metric.value, true)
-            ? QString::number(*metric.value, 'f', 1) : QStringLiteral("--");
+            ? readingNumber(*metric.value, 1) : QStringLiteral("--");
     };
     return QStringLiteral("%1 / %2 GB").arg(formatted(snapshot.used), formatted(snapshot.total));
 }
@@ -110,8 +110,8 @@ MetricField::MetricField(const QString& label, QWidget* parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
-    auto* nameLabel = new QLabel(label, this);
-    nameLabel->setObjectName(QStringLiteral("metricLabel"));
+    m_label = new QLabel(label, this);
+    m_label->setObjectName(QStringLiteral("metricLabel"));
 
     m_valueLabel = new QLabel(QStringLiteral("--"), this);
     m_valueLabel->setObjectName(QStringLiteral("metricValue"));
@@ -124,18 +124,23 @@ MetricField::MetricField(const QString& label, QWidget* parent)
     m_unitLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_unitLabel->setMinimumWidth(42);
 
-    layout->addWidget(nameLabel);
+    layout->addWidget(m_label);
     layout->addStretch();
     layout->addWidget(m_valueLabel);
     layout->addSpacing(8);
     layout->addWidget(m_unitLabel);
 }
 
+void MetricField::setLabel(const QString& label)
+{
+    m_label->setText(label);
+}
+
 void MetricField::setValue(const MetricValue& metric, int decimalPlaces)
 {
     QString valueText = QStringLiteral("--");
     if (hasReading(metric))
-        valueText = QString::number(*metric.value, 'f', decimalPlaces);
+        valueText = readingNumber(*metric.value, decimalPlaces);
 
     if (m_valueLabel->text() != valueText)
         m_valueLabel->setText(valueText);

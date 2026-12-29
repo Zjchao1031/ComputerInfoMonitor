@@ -62,6 +62,7 @@ struct CpuSnapshot
     MetricValue maximumPCoreClock;
     MetricValue coreMaximumTemperature;
     QVector<SensorGroup> sensorGroups;
+    bool usesGenericCoreClock{false};
 };
 
 struct GpuSnapshot

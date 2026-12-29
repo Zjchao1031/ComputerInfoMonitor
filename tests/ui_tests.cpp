@@ -403,6 +403,69 @@ void testReadings()
     check(update()->text() == theme::connectionStateText(ConnectionState::Offline), "empty readings obscured offline status");
 }
 
+void testDisplayBounds()
+{
+    MainWindow window;
+    window.show();
+    auto* stack = window.findChild<QStackedWidget*>();
+    auto* home = stack->widget(0);
+    auto snapshot = sample();
+    snapshot.cpu.name = QStringLiteral("AMD\nRyzen\u2028Test");
+    snapshot.gpu.name = QStringLiteral("External\nGPU\nName\nTest\nOne\nTwo\nThree\nFour");
+    snapshot.cpu.usesGenericCoreClock = true;
+    snapshot.cpu.maximumPCoreClock = {4750.0, QStringLiteral("MHz")};
+    snapshot.cpu.packagePower.value = -12345678.9;
+    snapshot.gpu.memoryUsed = {23456789.0, QStringLiteral("MB")};
+    snapshot.cpuGpuTotalPower = {12347819.1, QStringLiteral("W")};
+    snapshot.memory = {{123456.0, QStringLiteral("GB")}, {234567.0, QStringLiteral("GB")}};
+    window.setSnapshot(snapshot);
+    flushEvents();
+    bool hasClock = false;
+    bool hasNegative = false;
+    for (auto* label : home->findChildren<QLabel*>())
+    {
+        if (!label->isVisible())
+            continue;
+        const auto name = label->objectName();
+        if (name == QStringLiteral("hardwareName"))
+        {
+            check(label->text() == label->accessibleName().simplified(), "multiline model escaped the card");
+        }
+        if (name == QStringLiteral("metricLabel") && label->text() == QStringLiteral("核心最高频率"))
+            hasClock = true;
+        if (name == QStringLiteral("metricValue") || name == QStringLiteral("memoryValue") || name == QStringLiteral("powerValue"))
+        {
+            const int textWidth = label->fontMetrics().horizontalAdvance(label->text());
+            if (textWidth > label->contentsRect().width())
+            {
+                qCritical() << name << label->text() << textWidth << label->contentsRect().width();
+                fail("truncated numeric value");
+            }
+            if (label->text().startsWith(QStringLiteral("-1")) && label->text().contains(QStringLiteral("e7")))
+                hasNegative = true;
+        }
+    }
+    check(hasNegative, "compact reading lost sign or exponent");
+    check(hasClock, "generic core frequency labeled P-Core");
+
+    stack->setCurrentIndex(1);
+    flushEvents();
+    const auto chartTitle = [&]()
+    {
+        for (auto* widget : stack->currentWidget()->findChildren<QWidget*>())
+        {
+            if (dynamic_cast<HistoryChart*>(widget) && widget->accessibleDescription().endsWith(QStringLiteral("MHz")))
+                return widget->accessibleName();
+        }
+        return QString{};
+    };
+    check(chartTitle() == QStringLiteral("核心最高频率"), "generic clock chart title");
+    snapshot.cpu.usesGenericCoreClock = false;
+    window.setSnapshot(snapshot);
+    flushEvents();
+    check(chartTitle() == QStringLiteral("P-Core 最高频率"), "P-Core title not restored when source changes");
+}
+
 void testCrossCardTouch()
 {
     MainWindow window;
@@ -524,6 +587,7 @@ void testDeepScroll()
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    testDisplayBounds();
     testEmptyHistory();
     testReadings();
     testCrossCardTouch();

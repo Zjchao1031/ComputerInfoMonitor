@@ -22,6 +22,7 @@ class HistoryChart final : public QWidget
 public:
     explicit HistoryChart(const QString& title, const QColor& lineColor, int decimalPlaces, QWidget* parent = nullptr);
 
+    void setTitle(const QString& title);
     void setData(const HistorySeries* history, const MetricValue* current = nullptr);
 
 protected:

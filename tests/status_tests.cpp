@@ -56,7 +56,10 @@ int main(int argc, char** argv)
             client->readAll();
             if (++requests != (checkHistory ? 3 : 2))
             {
-                const QByteArray body = R"({"Children":[{"HardwareId":"/intelcpu/0","Text":"Test CPU","Children":[{"Type":"Power","SensorId":"/intelcpu/0/power/0","Text":"CPU Package","Value":"40 W"}]}]})";
+                const QByteArray body = R"({"Children":[{"HardwareId":"/amdcpu/0","Text":"Test CPU","Children":[
+                    {"Type":"Power","SensorId":"/amdcpu/0/power/0","Text":"CPU Package","Value":"40 W"},
+                    {"Type":"Clock","SensorId":"/amdcpu/0/clock/1","Text":"Core #1","Value":"4750 MHz"}
+                ]}]})";
                 client->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                     + QByteArray::number(body.size()) + "\r\n\r\n");
                 QTimer::singleShot(checkHistory && requests == 2 ? 220 : 0, client, [client, body]()
@@ -99,7 +102,8 @@ int main(int argc, char** argv)
     int seen = 0;
     QObject::connect(&service, &MonitorService::snapshotUpdated, &app, [&](const MonitorSnapshot& snapshot)
     {
-        if (snapshot.connectionState != expected.at(seen) || snapshot.cpu.packagePower.value != 40.0)
+        if (snapshot.connectionState != expected.at(seen) || snapshot.cpu.packagePower.value != 40.0
+            || snapshot.cpu.maximumPCoreClock.value != 4750.0 || !snapshot.cpu.usesGenericCoreClock)
         {
             qCritical() << "Unexpected status" << static_cast<int>(snapshot.connectionState) << "after" << requests << "requests";
             app.exit(EXIT_FAILURE);

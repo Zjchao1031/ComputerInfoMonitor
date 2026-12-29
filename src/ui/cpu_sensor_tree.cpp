@@ -93,7 +93,7 @@ bool available(const SensorReading& sensor)
 QString sensorValueText(const SensorReading& sensor)
 {
     if (available(sensor))
-        return QStringLiteral("%1 %2").arg(QString::number(*sensor.current.value, 'f', 1)).arg(sensor.current.unit);
+        return QStringLiteral("%1 %2").arg(readingNumber(*sensor.current.value, 1), sensor.current.unit);
 
     return QStringLiteral("--");
 }
@@ -412,7 +412,7 @@ private:
         QPainter painter(&pixmap);
         painter.setFont(rowFont);
         painter.setPen(nameColor);
-        const QString displayName = QFontMetrics(rowFont).elidedText(name, Qt::ElideMiddle, static_cast<int>(nameRect.width()) - 4);
+        const QString displayName = QFontMetrics(rowFont).elidedText(name.simplified(), Qt::ElideMiddle, static_cast<int>(nameRect.width()) - 4);
         painter.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, displayName);
 
         if (!isGroup)

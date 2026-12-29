@@ -24,11 +24,6 @@ namespace monitor
 namespace
 {
 
-QString formatValue(double value, int decimalPlaces)
-{
-    return QString::number(value, 'f', decimalPlaces);
-}
-
 QRectF plotRectFor(const QSize& size)
 {
     return QRectF(52.0, 28.0, size.width() - 60.0, size.height() - 48.0);
@@ -52,6 +47,17 @@ HistoryChart::HistoryChart(const QString& title, const QColor& lineColor, int de
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
+void HistoryChart::setTitle(const QString& title)
+{
+    if (m_title == title)
+        return;
+
+    m_title = title;
+    setAccessibleName(title);
+    invalidateStaticLayer();
+    update();
+}
+
 void HistoryChart::setData(const HistorySeries* history, const MetricValue* current)
 {
     QString currentText;
@@ -59,7 +65,7 @@ void HistoryChart::setData(const HistorySeries* history, const MetricValue* curr
     {
         const QString unit = current->unit.isEmpty() && history != nullptr ? history->unit : current->unit;
         const QString number = hasReading(current->value, isCapacityUnit(unit))
-            ? formatValue(*current->value, m_decimalPlaces) : QStringLiteral("--");
+            ? readingNumber(*current->value, m_decimalPlaces) : QStringLiteral("--");
         currentText = unit.isEmpty() ? number : QStringLiteral("%1 %2").arg(number, unit);
     }
 
@@ -226,11 +232,16 @@ void HistoryChart::paintEvent(QPaintEvent* event)
     const double minimumValue = m_capacity ? std::max(0.0, dataMinimumValue - padding) : dataMinimumValue - padding;
     const double maximumValue = std::max(dataMaximumValue + padding, minimumValue + 2.0 * tick);
     const double scale = maximumValue - minimumValue;
+    if (!std::isfinite(scale) || scale <= 0)
+    {
+        painter.drawText(plotRect, Qt::AlignCenter, QStringLiteral("读数超出显示范围"));
+        return;
+    }
     for (int line = 0; line <= 2; ++line)
     {
         const qreal y = plotRect.top() + plotRect.height() * line / 2.0;
-        const double value = maximumValue - scale * line / 2.0;
-        painter.drawText(QRectF(0.0, y - 8.0, 48.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, formatValue(value, m_decimalPlaces));
+        const double value = maximumValue - scale * (line / 2.0);
+        painter.drawText(QRectF(0.0, y - 8.0, 48.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, readingNumber(value, m_decimalPlaces));
     }
 
     // 服务知道相邻两次采样间是否中断。仅在没有这项信息时按时间间隔判断。

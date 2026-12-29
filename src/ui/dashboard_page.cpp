@@ -1,5 +1,6 @@
 #include "ui/dashboard_page.h"
 
+#include "reading_display.h"
 #include "ui/connection_status_widget.h"
 #include "ui/metric_field.h"
 #include "ui/monitor_card.h"
@@ -9,8 +10,6 @@
 #include <QLabel>
 #include <QStringLiteral>
 #include <QVBoxLayout>
-
-#include <cmath>
 
 namespace monitor
 {
@@ -57,6 +56,7 @@ void DashboardPage::setSnapshot(const MonitorSnapshot& snapshot)
 {
     m_cpuCard->setHardwareName(snapshot.cpu.name);
     m_cpuPowerField->setValue(snapshot.cpu.packagePower);
+    m_cpuClockField->setLabel(cpuClockTitle(snapshot.cpu.usesGenericCoreClock));
     m_cpuClockField->setValue(snapshot.cpu.maximumPCoreClock);
     m_cpuTemperatureField->setValue(snapshot.cpu.coreMaximumTemperature);
 
@@ -77,8 +77,8 @@ void DashboardPage::setSnapshot(const MonitorSnapshot& snapshot)
 
     m_memoryUsage->setSnapshot(snapshot.memory);
     m_totalPowerTitleLabel->setText(snapshot.hasDiscreteGpu ? QStringLiteral("CPU + GPU 功耗") : QStringLiteral("CPU 功耗"));
-    if (snapshot.cpuGpuTotalPower.value.has_value() && std::isfinite(*snapshot.cpuGpuTotalPower.value))
-        m_totalPowerValueLabel->setText(QString::number(*snapshot.cpuGpuTotalPower.value, 'f', 1));
+    if (hasReading(snapshot.cpuGpuTotalPower))
+        m_totalPowerValueLabel->setText(readingNumber(*snapshot.cpuGpuTotalPower.value, 1));
     else
         m_totalPowerValueLabel->setText(QStringLiteral("--"));
 
@@ -107,7 +107,7 @@ MonitorCard* DashboardPage::createCpuCard(QWidget* parent)
     auto* card = new MonitorCard(QStringLiteral("CPU"), parent);
 
     m_cpuPowerField = new MetricField(QStringLiteral("功耗"), card);
-    m_cpuClockField = new MetricField(QStringLiteral("P-Core 最高频率"), card);
+    m_cpuClockField = new MetricField(cpuClockTitle(), card);
     m_cpuTemperatureField = new MetricField(QStringLiteral("Core Max 温度"), card);
 
     card->bodyLayout()->addWidget(m_cpuPowerField);

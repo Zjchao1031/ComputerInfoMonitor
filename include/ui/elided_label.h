@@ -44,7 +44,7 @@ protected:
 private:
     void fitText()
     {
-        const QString fitted = fontMetrics().elidedText(m_fullText, Qt::ElideRight, contentsRect().width());
+        const QString fitted = fontMetrics().elidedText(m_fullText.simplified(), Qt::ElideRight, contentsRect().width());
         setText(fitted);
         setToolTip(fitted == m_fullText ? QString{} : m_fullText.toHtmlEscaped());
     }

@@ -31,9 +31,11 @@ class MetricField final : public QWidget
 public:
     explicit MetricField(const QString& label, QWidget* parent = nullptr);
 
+    void setLabel(const QString& label);
     void setValue(const MetricValue& metric, int decimalPlaces = 1);
 
 private:
+    QLabel* m_label{nullptr};
     QLabel* m_valueLabel{nullptr};
     QLabel* m_unitLabel{nullptr};
 };

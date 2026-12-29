@@ -591,6 +591,7 @@ LhmParseResult parseLhmResponse(const QByteArray& payload)
             maximumAmdCoreClock = clock.value;
     }
     snapshot.cpu.maximumPCoreClock = MetricValue{maximumPCoreClock.has_value() ? maximumPCoreClock : maximumAmdCoreClock, QStringLiteral("MHz")};
+    snapshot.cpu.usesGenericCoreClock = state.cpuIsAmd && !maximumPCoreClock.has_value();
 
     const SensorRecord* coreMaximum = findExactSensor(state.sensors, state.cpuHardwareId, QStringLiteral("Temperature"), QStringLiteral("Core Max"));
     snapshot.cpu.coreMaximumTemperature = sensorMetric(coreMaximum, SensorDimension::Temperature, QStringLiteral("°C"));

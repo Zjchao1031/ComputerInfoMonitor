@@ -1,6 +1,7 @@
 #include "ui/cpu_detail_page.h"
 
 #include "model/history_series_ids.h"
+#include "reading_display.h"
 #include "ui/cpu_sensor_tree.h"
 #include "ui/detail_header.h"
 #include "ui/history_chart.h"
@@ -34,7 +35,7 @@ CpuDetailPage::CpuDetailPage(QWidget* parent)
     chartLayout->setContentsMargins(0, 0, 0, 0);
     chartLayout->setSpacing(4);
     m_powerChart = new HistoryChart(QStringLiteral("CPU Package 功耗"), QColor(theme::kAccentYellow), 1, this);
-    m_clockChart = new HistoryChart(QStringLiteral("P-Core 最高频率"), QColor(theme::kAccentCyan), 1, this);
+    m_clockChart = new HistoryChart(cpuClockTitle(), QColor(theme::kAccentCyan), 1, this);
     m_temperatureChart = new HistoryChart(QStringLiteral("Core Max 温度"), QColor(theme::kOffline), 1, this);
     chartLayout->addWidget(m_powerChart);
     chartLayout->addWidget(m_clockChart);
@@ -53,6 +54,7 @@ void CpuDetailPage::setSnapshot(const MonitorSnapshot& snapshot, const QVector<H
     const CpuSnapshot& cpu = snapshot.cpu;
     m_header->setSnapshot(cpu.name.isEmpty() ? QStringLiteral("CPU") : cpu.name, snapshot);
     m_powerChart->setData(findHistorySeries(histories, history_id::kCpuPower), &cpu.packagePower);
+    m_clockChart->setTitle(cpuClockTitle(cpu.usesGenericCoreClock));
     m_clockChart->setData(findHistorySeries(histories, history_id::kCpuClock), &cpu.maximumPCoreClock);
     m_temperatureChart->setData(findHistorySeries(histories, history_id::kCpuTemperature), &cpu.coreMaximumTemperature);
 
