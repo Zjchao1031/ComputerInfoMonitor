@@ -116,6 +116,52 @@ void testChartGaps()
     check(hasCurve(false), "single point invisible");
     history.points[0].value = std::numeric_limits<double>::quiet_NaN();
     check(!hasCurve(false), "nonfinite sample plotted");
+    history.points[0].value = -2.0;
+    history.unit = QStringLiteral("°C");
+    check(hasCurve(false), "subzero temperature lost");
+    history.unit = QStringLiteral("GB");
+    check(!hasCurve(false), "negative memory plotted");
+    history.unit = QStringLiteral("MB");
+    const MetricValue invalid{-1024.0, history.unit};
+    chart.setData(&history, &invalid);
+    check(chart.accessibleDescription() == QStringLiteral("-- MB"), "negative memory shown in chart header");
+    history.points[0].value = 0.0;
+    check(hasCurve(false), "zero usage treated as missing");
+}
+
+void testEmptyHistory()
+{
+    struct PaintCounter : QObject
+    {
+        int paints{0};
+        bool eventFilter(QObject*, QEvent* event) override
+        {
+            if (event->type() == QEvent::Paint)
+                ++paints;
+            return false;
+        }
+    } counter;
+    HistoryChart chart(QStringLiteral("显存"), QColor(Qt::green), 0);
+    chart.resize(440, 140);
+    HistorySeries history{QString::fromLatin1(history_id::kGpuMemoryUsed), QStringLiteral("MB"), 30, 500, {}};
+    history.append({0, std::nullopt}, 60);
+    chart.setData(&history);
+    chart.show();
+    flushEvents();
+    chart.installEventFilter(&counter);
+    history.append({500, std::nullopt}, 60);
+    chart.setData(&history);
+    flushEvents();
+    check(counter.paints == 0, "empty chart repainted on another missing sample");
+    history.append({1000, 0.0}, 60);
+    chart.setData(&history);
+    flushEvents();
+    check(counter.paints > 0, "empty chart did not recover");
+    counter.paints = 0;
+    history.append({33000, std::nullopt}, 60);
+    chart.setData(&history);
+    flushEvents();
+    check(counter.paints > 0, "expired chart left a stale line");
 }
 
 MonitorSnapshot sample()
@@ -316,6 +362,45 @@ void testPages()
     check(stack->currentWidget() == home && label("powerTitle") == QStringLiteral("CPU 功耗"), "invalid GPU entry or power title");
 }
 
+void testReadings()
+{
+    MainWindow window;
+    window.show();
+    auto* stack = window.findChild<QStackedWidget*>();
+    MonitorSnapshot snapshot;
+    snapshot.receivedAt = QDateTime::currentDateTime();
+    snapshot.connectionState = ConnectionState::Online;
+    snapshot.hasDiscreteGpu = true;
+    snapshot.gpu.memoryUsed = {-1024.0, QStringLiteral("MB")};
+    snapshot.memory.used = {-2.0, QStringLiteral("GB")};
+    const auto update = [&]()
+    {
+        window.setSnapshot(snapshot);
+        flushEvents();
+        return stack->currentWidget()->findChild<QLabel*>(QStringLiteral("connectionText"));
+    };
+    auto* status = update();
+    check(status->text().contains(QStringLiteral("暂无读数")) && status->property("connectionTone") == "warning",
+        "empty online data shown as healthy");
+    for (auto* label : stack->currentWidget()->findChildren<QLabel*>(QStringLiteral("metricValue")))
+        check(label->text() == QStringLiteral("--"), "invalid capacity shown on dashboard");
+
+    snapshot.cpu.packagePower = {0.0, QStringLiteral("W")};
+    check(update()->text() == theme::connectionStateText(ConnectionState::Online), "zero power did not restore online state");
+    snapshot.cpu.packagePower.value.reset();
+    snapshot.cpu.sensorGroups = {{SensorCategory::Temperature, QStringLiteral("温度"),
+        {{QStringLiteral("1"), QStringLiteral("Temperature"), QStringLiteral("CPU Package"), {61.0, QStringLiteral("°C")}}}}};
+    stack->setCurrentIndex(1);
+    check(update()->text() == theme::connectionStateText(ConnectionState::Online), "valid sensor reported as empty");
+    auto* model = window.findChild<CpuSensorTree*>()->model();
+    check(model->rowCount() == 2 && model->index(1, 0).data(Qt::AccessibleTextRole).toString() == QStringLiteral("CPU Package 61.0 °C"),
+        "only CPU temperature hidden");
+    snapshot.cpu.sensorGroups[0].sensors[0].current.value.reset();
+    check(update()->text().contains(QStringLiteral("暂无读数")), "empty sensor list did not update status");
+    snapshot.connectionState = ConnectionState::Offline;
+    check(update()->text() == theme::connectionStateText(ConnectionState::Offline), "empty readings obscured offline status");
+}
+
 void testDeepScroll()
 {
     CpuSensorTree tree;
@@ -374,6 +459,8 @@ void testDeepScroll()
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    testEmptyHistory();
+    testReadings();
     testDeepScroll();
     testHistoryWindow();
     testChartGaps();

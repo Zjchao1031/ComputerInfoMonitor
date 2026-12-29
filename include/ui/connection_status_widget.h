@@ -22,6 +22,7 @@ private:
     QLabel* m_stateLabel{nullptr};
     ConnectionState m_state{ConnectionState::Starting};
     bool m_hasState{false};
+    bool m_noReadings{false};
 };
 
 } // namespace monitor

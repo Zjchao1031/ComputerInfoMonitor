@@ -1,5 +1,6 @@
 #include "ui/cpu_sensor_tree.h"
 
+#include "reading_display.h"
 #include "ui/theme.h"
 
 #include <QAbstractItemModel>
@@ -44,15 +45,6 @@ constexpr int kSensorIndent = 14;
 // 在 1024×600 屏幕上保留约四屏行图，避免遍历长列表时持续积累位图。
 constexpr int kCachedRows = 96;
 
-bool shouldDisplaySensor(const SensorReading& sensor)
-{
-    const QString normalizedName = sensor.name.trimmed().toCaseFolded();
-    if (normalizedName == QStringLiteral("bus speed") || normalizedName == QStringLiteral("core average"))
-        return false;
-
-    return !(sensor.type.trimmed().compare(QStringLiteral("Temperature"), Qt::CaseInsensitive) == 0 && normalizedName == QStringLiteral("cpu package"));
-}
-
 struct CoreSortKey
 {
     int coreFamily{0};
@@ -95,7 +87,7 @@ bool temperatureSensorLessThan(const CoreSortKey& leftKey, const CoreSortKey& ri
 
 bool available(const SensorReading& sensor)
 {
-    return sensor.current.value && std::isfinite(*sensor.current.value);
+    return hasReading(sensor.current);
 }
 
 QString sensorValueText(const SensorReading& sensor)

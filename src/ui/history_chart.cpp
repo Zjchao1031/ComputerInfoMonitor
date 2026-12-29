@@ -1,5 +1,6 @@
 #include "ui/history_chart.h"
 
+#include "reading_display.h"
 #include "ui/theme.h"
 
 #include <QEvent>
@@ -22,11 +23,6 @@ namespace monitor
 
 namespace
 {
-
-bool hasFiniteValue(const std::optional<double>& value)
-{
-    return value.has_value() && std::isfinite(*value);
-}
 
 QString formatValue(double value, int decimalPlaces)
 {
@@ -61,17 +57,21 @@ void HistoryChart::setData(const HistorySeries* history, const MetricValue* curr
     QString currentText;
     if (current != nullptr)
     {
-        const QString number = hasFiniteValue(current->value)
-            ? formatValue(*current->value, m_decimalPlaces) : QStringLiteral("--");
         const QString unit = current->unit.isEmpty() && history != nullptr ? history->unit : current->unit;
+        const QString number = hasReading(current->value, isCapacityUnit(unit))
+            ? formatValue(*current->value, m_decimalPlaces) : QStringLiteral("--");
         currentText = unit.isEmpty() ? number : QStringLiteral("%1 %2").arg(number, unit);
     }
 
     const int window = history != nullptr ? history->windowSeconds : 0;
     const int interval = history != nullptr ? history->sampleIntervalMs : 0;
-    const bool samePoints = history == nullptr ? m_points.isEmpty() :
+    const bool capacity = history && isCapacityUnit(history->unit);
+    // 历史窗口完全为空时，后续缺测不改变画面。最后一个有效点过期仍需清屏。
+    const bool empty = !history || std::none_of(history->points.crbegin(), history->points.crend(),
+        [capacity](const HistoryPoint& point) { return hasReading(point.value, capacity); });
+    const bool samePoints = empty ? m_points.isEmpty() :
         (m_points.size() == history->points.size() && m_points.constData() == history->points.constData());
-    const bool sameHistory = samePoints && m_windowSeconds == window && m_sampleIntervalMs == interval;
+    const bool sameHistory = samePoints && m_windowSeconds == window && m_sampleIntervalMs == interval && m_capacity == capacity;
     if (sameHistory && m_currentText == currentText)
         return;
 
@@ -91,7 +91,8 @@ void HistoryChart::setData(const HistorySeries* history, const MetricValue* curr
 
     m_windowSeconds = window;
     m_sampleIntervalMs = interval;
-    m_points = history == nullptr ? QVector<HistoryPoint>{} : history->points;
+    m_capacity = capacity;
+    m_points = empty ? QVector<HistoryPoint>{} : history->points;
     update();
 }
 
@@ -192,7 +193,7 @@ void HistoryChart::paintEvent(QPaintEvent* event)
     double dataMaximumValue = 0.0;
     for (const HistoryPoint& point : std::as_const(m_points))
     {
-        if (point.sampleTimeMs < startMs || !hasFiniteValue(point.value))
+        if (point.sampleTimeMs < startMs || !hasReading(point.value, m_capacity))
             continue;
 
         const double value = *point.value;
@@ -222,8 +223,8 @@ void HistoryChart::paintEvent(QPaintEvent* event)
     const double tick = std::pow(10.0, -m_decimalPlaces);
     const double padding = range <= std::numeric_limits<double>::epsilon()
         ? std::max(1.0, std::abs(dataMaximumValue) * 0.05) : std::max(range * 0.08, tick - range / 2.0);
-    const double minimumValue = dataMinimumValue - padding;
-    const double maximumValue = dataMaximumValue + padding;
+    const double minimumValue = m_capacity ? std::max(0.0, dataMinimumValue - padding) : dataMinimumValue - padding;
+    const double maximumValue = std::max(dataMaximumValue + padding, minimumValue + 2.0 * tick);
     const double scale = maximumValue - minimumValue;
     for (int line = 0; line <= 2; ++line)
     {
@@ -246,7 +247,7 @@ void HistoryChart::paintEvent(QPaintEvent* event)
         if (point.sampleTimeMs < startMs)
             continue;
 
-        const bool valid = hasFiniteValue(point.value);
+        const bool valid = hasReading(point.value, m_capacity);
         const bool continuous = valid && previous != nullptr && point.sampleTimeMs > previous->sampleTimeMs
             && (point.link == HistoryPoint::Link::Continuous
                 || (point.link == HistoryPoint::Link::ByInterval && point.sampleTimeMs - previous->sampleTimeMs <= maxGapMs));

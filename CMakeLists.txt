@@ -54,6 +54,7 @@ add_library(monitor-components OBJECT
     src/ui/memory_detail_page.cpp
     src/ui/metric_field.cpp
     src/ui/monitor_card.cpp
+    src/ui/reading_display.h
     src/ui/theme.cpp
     src/ui/touch_tool_button.cpp
 )

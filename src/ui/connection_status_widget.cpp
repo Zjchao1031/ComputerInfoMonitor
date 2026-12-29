@@ -1,5 +1,6 @@
 #include "ui/connection_status_widget.h"
 
+#include "reading_display.h"
 #include "ui/theme.h"
 
 #include <QHBoxLayout>
@@ -12,6 +13,29 @@ namespace monitor
 
 namespace
 {
+
+bool hasVisibleReading(const MonitorSnapshot& snapshot)
+{
+    const auto& cpu = snapshot.cpu;
+    const auto& gpu = snapshot.gpu;
+    if (hasReading(cpu.packagePower) || hasReading(cpu.maximumPCoreClock) || hasReading(cpu.coreMaximumTemperature)
+        || hasReading(snapshot.memory.used) || hasReading(snapshot.memory.total) || hasReading(snapshot.cpuGpuTotalPower))
+        return true;
+
+    if (snapshot.hasDiscreteGpu && (hasReading(gpu.packagePower) || hasReading(gpu.coreClock)
+        || hasReading(gpu.coreTemperature) || hasReading(gpu.memoryUsed)))
+        return true;
+
+    for (const auto& group : cpu.sensorGroups)
+    {
+        for (const auto& sensor : group.sensors)
+        {
+            if (hasReading(sensor.current) && shouldDisplaySensor(sensor))
+                return true;
+        }
+    }
+    return false;
+}
 
 QString connectionTone(ConnectionState state)
 {
@@ -89,13 +113,15 @@ void ConnectionStatusWidget::setSnapshot(const MonitorSnapshot& snapshot)
         m_lastUpdatedLabel->setText(QStringLiteral("暂无数据"));
     }
 
-    if (!m_hasState || state != m_state)
+    const bool noReadings = state == ConnectionState::Online && !hasVisibleReading(snapshot);
+    if (!m_hasState || state != m_state || m_noReadings != noReadings)
     {
         m_state = state;
         m_hasState = true;
+        m_noReadings = noReadings;
 
-        const QString tone = connectionTone(state);
-        m_stateLabel->setText(theme::connectionStateText(state));
+        const QString tone = noReadings ? QStringLiteral("warning") : connectionTone(state);
+        m_stateLabel->setText(noReadings ? QStringLiteral("在线 · 暂无读数") : theme::connectionStateText(state));
         setConnectionTone(m_dotLabel, tone);
         setConnectionTone(m_stateLabel, tone);
     }

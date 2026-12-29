@@ -1,5 +1,6 @@
 #include "ui/metric_field.h"
 
+#include "reading_display.h"
 #include "ui/theme.h"
 
 #include <QHBoxLayout>
@@ -17,7 +18,7 @@ QString formatMemoryUsage(const MemorySnapshot& snapshot)
 {
     const auto formatted = [](const MetricValue& metric)
     {
-        return metric.value && std::isfinite(*metric.value) && *metric.value >= 0.0
+        return hasReading(metric.value, true)
             ? QString::number(*metric.value, 'f', 1) : QStringLiteral("--");
     };
     return QStringLiteral("%1 / %2 GB").arg(formatted(snapshot.used), formatted(snapshot.total));
@@ -133,7 +134,7 @@ MetricField::MetricField(const QString& label, QWidget* parent)
 void MetricField::setValue(const MetricValue& metric, int decimalPlaces)
 {
     QString valueText = QStringLiteral("--");
-    if (metric.value.has_value() && std::isfinite(*metric.value))
+    if (hasReading(metric))
         valueText = QString::number(*metric.value, 'f', decimalPlaces);
 
     if (m_valueLabel->text() != valueText)

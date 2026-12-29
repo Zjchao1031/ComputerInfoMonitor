@@ -48,6 +48,7 @@ private:
     int m_decimalPlaces{1};
     int m_windowSeconds{0};
     int m_sampleIntervalMs{1000};
+    bool m_capacity{false};
     QVector<HistoryPoint> m_points;
     QPixmap m_staticLayer;
     QSize m_staticLayerSize;
