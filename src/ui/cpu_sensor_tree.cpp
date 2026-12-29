@@ -111,7 +111,6 @@ public:
         AvailableRole
     };
 
-private:
     struct Row
     {
         qsizetype groupIndex;
@@ -121,7 +120,18 @@ private:
         bool available{false};
     };
 
-public:
+    [[nodiscard]] const Row& rowAt(int index) const
+    {
+        return m_rows.at(index);
+    }
+
+    [[nodiscard]] const QString& cacheKey(const Row& row) const
+    {
+        if (row.sensorIndex < 0)
+            return row.name;
+        return m_groups.at(row.groupIndex).sensors.at(row.sensorIndex).sensorId;
+    }
+
     explicit CpuSensorModel(QObject* parent = nullptr)
         : QAbstractListModel(parent)
     {
@@ -324,8 +334,9 @@ private:
 class SensorRowDelegate final : public QStyledItemDelegate
 {
 public:
-    explicit SensorRowDelegate(const QFont& font, QObject* parent = nullptr)
+    explicit SensorRowDelegate(const CpuSensorModel& model, const QFont& font, QObject* parent = nullptr)
         : QStyledItemDelegate(parent)
+        , m_model(model)
         , m_rowFont(font)
         , m_groupFont(font)
         , m_nameColor(QColor(theme::kTextPrimary))
@@ -345,22 +356,26 @@ public:
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
-        if (painter == nullptr || !index.isValid())
+        if (painter == nullptr || !index.isValid() || index.model() != &m_model || index.row() >= m_model.rowCount())
             return;
 
         if (option.rect.width() <= 0 || option.rect.height() <= 0)
             return;
 
         const qreal devicePixelRatio = option.widget != nullptr ? option.widget->devicePixelRatioF() : 1.0;
-        auto* cachedRow = m_rows.object(index.row());
-        if (cachedRow == nullptr || cachedRow->logicalWidth != option.rect.width() || cachedRow->devicePixelRatio != devicePixelRatio)
+        // 重排后按传感器标识复用行图，仍核对名称和行类型，避免同名或同标识的行串图。
+        const auto& row = m_model.rowAt(index.row());
+        const auto& key = m_model.cacheKey(row);
+        auto* cachedRow = m_rows.object(key);
+        if (cachedRow == nullptr || cachedRow->logicalWidth != option.rect.width() || cachedRow->devicePixelRatio != devicePixelRatio
+            || cachedRow->isGroup != (row.sensorIndex < 0) || cachedRow->name != row.name)
         {
-            cachedRow = new CachedRow(createRowPixmap(index, option.rect.width(), devicePixelRatio));
-            m_rows.insert(index.row(), cachedRow);
+            cachedRow = new CachedRow(createRowPixmap(row, option.rect.width(), devicePixelRatio));
+            m_rows.insert(key, cachedRow);
         }
         else if (!cachedRow->isGroup)
         {
-            refreshCachedValue(*cachedRow, index);
+            refreshCachedValue(*cachedRow, row);
         }
 
         painter->save();
@@ -369,13 +384,11 @@ public:
         painter->restore();
     }
 
-    void invalidateRows(int firstRow, int lastRow)
+    void setRowCount(int count)
     {
-        if (firstRow > lastRow)
-            std::swap(firstRow, lastRow);
-
-        for (int row = firstRow; row <= lastRow; ++row)
-            m_rows.remove(row);
+        if (count == 0)
+            m_rows.clear();
+        m_rows.setMaxCost(std::clamp(count, 1, kCachedRows));
     }
 
     void clearCache()
@@ -390,6 +403,7 @@ private:
         int logicalWidth{0};
         qreal devicePixelRatio{1.0};
         bool isGroup{false};
+        QString name;
         QString valueText;
         bool available{false};
     };
@@ -406,10 +420,10 @@ private:
         painter.drawText(valueRect(width), Qt::AlignRight | Qt::AlignVCenter, text);
     }
 
-    void refreshCachedValue(CachedRow& row, const QModelIndex& index) const
+    void refreshCachedValue(CachedRow& row, const CpuSensorModel::Row& current) const
     {
-        const QString text = index.data(CpuSensorModel::ValueRole).toString();
-        const bool available = index.data(CpuSensorModel::AvailableRole).toBool();
+        const auto& text = current.valueText;
+        const bool available = current.available;
         if (row.valueText == text && row.available == available)
             return;
 
@@ -423,7 +437,7 @@ private:
         row.available = available;
     }
 
-    [[nodiscard]] CachedRow createRowPixmap(const QModelIndex& index, int logicalWidth, qreal devicePixelRatio) const
+    [[nodiscard]] CachedRow createRowPixmap(const CpuSensorModel::Row& row, int logicalWidth, qreal devicePixelRatio) const
     {
         const qreal validDevicePixelRatio = devicePixelRatio > 0.0 ? devicePixelRatio : 1.0;
         const int pixmapWidth = std::max(1, static_cast<int>(std::ceil(static_cast<qreal>(logicalWidth) * validDevicePixelRatio)));
@@ -433,9 +447,7 @@ private:
         pixmap.setDevicePixelRatio(validDevicePixelRatio);
         pixmap.fill(Qt::transparent);
 
-        const bool isGroup = index.data(CpuSensorModel::IsGroupRole).toBool();
-        const bool available = index.data(CpuSensorModel::AvailableRole).toBool();
-        const QString name = index.data(CpuSensorModel::NameRole).toString();
+        const bool isGroup = row.sensorIndex < 0;
         const QFont& rowFont = isGroup ? m_groupFont : m_rowFont;
         const QColor& nameColor = isGroup ? m_groupColor : m_nameColor;
 
@@ -448,26 +460,23 @@ private:
         QPainter painter(&pixmap);
         painter.setFont(rowFont);
         painter.setPen(nameColor);
-        const QString displayName = QFontMetrics(rowFont).elidedText(name.simplified(), Qt::ElideMiddle, static_cast<int>(nameRect.width()) - 4);
+        const QString displayName = QFontMetrics(rowFont).elidedText(row.name.simplified(), Qt::ElideMiddle, static_cast<int>(nameRect.width()) - 4);
         painter.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, displayName);
 
-        QString valueText;
         if (!isGroup)
-        {
-            valueText = index.data(CpuSensorModel::ValueRole).toString();
-            drawValue(painter, logicalWidth, valueText, available);
-        }
+            drawValue(painter, logicalWidth, row.valueText, row.available);
         painter.end();
-        return CachedRow{std::move(pixmap), logicalWidth, validDevicePixelRatio, isGroup, std::move(valueText), available};
+        return CachedRow{std::move(pixmap), logicalWidth, validDevicePixelRatio, isGroup, row.name, row.valueText, row.available};
     }
 
+    const CpuSensorModel& m_model;
     QFont m_rowFont;
     QFont m_groupFont;
     QColor m_nameColor;
     QColor m_valueColor;
     QColor m_offlineColor;
     QColor m_groupColor;
-    mutable QCache<int, CachedRow> m_rows{kCachedRows};
+    mutable QCache<QString, CachedRow> m_rows{kCachedRows};
 };
 
 CpuSensorTree::CpuSensorTree(QWidget* parent)
@@ -489,13 +498,12 @@ CpuSensorTree::CpuSensorTree(QWidget* parent)
 
     m_model = new CpuSensorModel(this);
     setModel(m_model);
-    m_delegate = new SensorRowDelegate(font(), this);
+    m_delegate = new SensorRowDelegate(*m_model, font(), this);
     setItemDelegate(m_delegate);
 
     connect(m_model, &QAbstractItemModel::modelReset, this, [this]()
     {
-        if (m_delegate != nullptr)
-            m_delegate->clearCache();
+        m_delegate->setRowCount(m_model->rowCount());
     });
 
     setViewMode(QListView::ListMode);
@@ -664,7 +672,7 @@ void CpuSensorTree::dataChanged(const QModelIndex& topLeft, const QModelIndex& b
     }
 
     if (m_delegate != nullptr && topLeft.isValid() && bottomRight.isValid())
-        m_delegate->invalidateRows(topLeft.row(), bottomRight.row());
+        m_delegate->clearCache();
     QListView::dataChanged(topLeft, bottomRight, roles);
 }
 
