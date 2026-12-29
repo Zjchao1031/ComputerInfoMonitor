@@ -20,15 +20,15 @@ inline QString readingNumber(double value, int decimalPlaces)
         return QStringLiteral("--");
 
     // 数值栏、传感器行和纵轴都能容纳七个数字。超宽时先省略小数，再用科学计数法保留符号和量级。
-    constexpr int maxWidth = 7;
+    constexpr int maxCharacters = 7;
     const QString fixed = QString::number(value, 'f', decimalPlaces);
-    if (fixed.size() <= maxWidth)
+    if (fixed.size() <= maxCharacters)
         return fixed;
 
     if (decimalPlaces > 0)
     {
         const QString integer = QString::number(value, 'f', 0);
-        if (integer.size() <= maxWidth)
+        if (integer.size() <= maxCharacters)
             return integer;
     }
     const int precision = std::abs(value) < 1e99 ? 3 : 2;

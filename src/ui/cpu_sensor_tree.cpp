@@ -39,7 +39,7 @@ namespace
 {
 
 constexpr int kRowHeight = 20;
-constexpr int kValueColumnWidth = 76;
+constexpr int kValueColumnWidth = 84;
 constexpr int kHorizontalPadding = 4;
 constexpr int kSensorIndent = 14;
 // 在 1024×600 屏幕上保留约四屏行图，避免遍历长列表时持续积累位图。

@@ -71,6 +71,10 @@ void testHistoryWindow()
     check(history.points.size() == 1 && history.points.constLast().value == 4.0, "clock rollback");
     history.append({1250, 5.0}, 1);
     check(history.points.size() == 1 && history.points.constLast().value == 5.0, "single sample capacity");
+    history.append({1500, 6.0, HistoryPoint::Link::Gap}, 3);
+    history.append({1500, 7.0, HistoryPoint::Link::Continuous}, 3);
+    check(history.points.size() == 2 && history.points.constLast().value == 7.0
+        && history.points.constLast().link == HistoryPoint::Link::Gap, "same-millisecond replacement bridged a failure");
 }
 
 void testChartGaps()
@@ -129,6 +133,8 @@ void testChartGaps()
     check(chart.accessibleDescription() == QStringLiteral("-- MB"), "negative memory shown in chart header");
     history.points[0].value = 0.0;
     check(hasCurve(false), "zero usage treated as missing");
+    history.points[0].value = std::numeric_limits<double>::max();
+    check(!hasCurve(false), "non-finite axis range drawn");
 }
 
 void testEmptyHistory()

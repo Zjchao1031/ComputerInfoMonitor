@@ -13,6 +13,7 @@
 #include <QStringLiteral>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -237,11 +238,20 @@ void HistoryChart::paintEvent(QPaintEvent* event)
         painter.drawText(plotRect, Qt::AlignCenter, QStringLiteral("读数超出显示范围"));
         return;
     }
+    const std::array<QString, 3> ticks{
+        readingNumber(maximumValue, m_decimalPlaces),
+        readingNumber(maximumValue - scale / 2.0, m_decimalPlaces),
+        readingNumber(minimumValue, m_decimalPlaces)
+    };
+    // 极大量级的相邻值可能舍入为同一文本。全部相同时只保留中线，否则优先显示上下界。
+    const bool sameBounds = ticks.front() == ticks.back();
+    const bool showMiddle = sameBounds || (ticks[1] != ticks.front() && ticks[1] != ticks.back());
     for (int line = 0; line <= 2; ++line)
     {
+        if ((line == 1 && !showMiddle) || (line != 1 && sameBounds))
+            continue;
         const qreal y = plotRect.top() + plotRect.height() * line / 2.0;
-        const double value = maximumValue - scale * (line / 2.0);
-        painter.drawText(QRectF(0.0, y - 8.0, 48.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, readingNumber(value, m_decimalPlaces));
+        painter.drawText(QRectF(0.0, y - 8.0, 50.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, ticks[line]);
     }
 
     // 服务知道相邻两次采样间是否中断。仅在没有这项信息时按时间间隔判断。

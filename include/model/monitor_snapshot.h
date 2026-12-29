@@ -126,7 +126,12 @@ struct HistorySeries
         if (!points.isEmpty() && point.sampleTimeMs < points.constLast().sampleTimeMs)
             points.clear();
         if (!points.isEmpty() && point.sampleTimeMs == points.constLast().sampleTimeMs)
+        {
+            // 修订同一帧的值时，不能丢掉该帧之前已经确认的中断。
+            if (points.constLast().link == HistoryPoint::Link::Gap)
+                point.link = HistoryPoint::Link::Gap;
             points.removeLast();
+        }
 
         const qint64 cutoff = point.sampleTimeMs - static_cast<qint64>(windowSeconds) * 1000;
         qsizetype expired = qMax<qsizetype>(0, points.size() + 1 - capacity);
