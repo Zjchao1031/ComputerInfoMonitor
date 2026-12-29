@@ -4,12 +4,12 @@
 
 #include <QAbstractItemModel>
 #include <QAbstractListModel>
+#include <QCache>
 #include <QColor>
 #include <QEvent>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFrame>
-#include <QHash>
 #include <QHideEvent>
 #include <QModelIndex>
 #include <QMouseEvent>
@@ -22,13 +22,13 @@
 #include <QStringLiteral>
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
-#include <QTimer>
 #include <QTouchEvent>
 #include <QVariant>
 #include <QWidget>
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 namespace monitor
@@ -41,6 +41,8 @@ constexpr int kRowHeight = 20;
 constexpr int kValueColumnWidth = 76;
 constexpr int kHorizontalPadding = 4;
 constexpr int kSensorIndent = 14;
+// 在 1024×600 屏幕上保留约四屏行图，避免遍历长列表时持续积累位图。
+constexpr int kCachedRows = 96;
 
 bool shouldDisplaySensor(const SensorReading& sensor)
 {
@@ -172,18 +174,29 @@ public:
         return Qt::ItemIsEnabled;
     }
 
-    [[nodiscard]] bool setGroups(const QVector<SensorGroup>& groups)
+    [[nodiscard]] std::optional<int> setGroups(const QVector<SensorGroup>& groups, int firstRow)
     {
         if (m_groups.constData() == groups.constData() && m_groups.size() == groups.size())
-            return false;
+            return std::nullopt;
 
         if (!topologyMatches(groups))
         {
+            const auto anchor = firstRow > 0 ? rowKey(firstRow) : std::nullopt;
             beginResetModel();
             m_groups = groups;
             rebuildRows();
             endResetModel();
-            return true;
+
+            // 增删前面的行后仍显示原分组或传感器。锚点消失时保留原滚动位置。
+            if (anchor)
+            {
+                for (int i = 0; i < rowCount(); ++i)
+                {
+                    if (rowKey(i) == anchor)
+                        return i;
+                }
+            }
+            return firstRow;
         }
 
         // 按上次排序建立的行映射查找原始读数，仅使显示文字变化的连续行失效。
@@ -205,10 +218,24 @@ public:
             notifyChanged(firstChanged, rowCount() - 1);
 
         m_groups = groups;
-        return false;
+        return std::nullopt;
     }
 
 private:
+    [[nodiscard]] std::optional<std::pair<SensorCategory, QString>> rowKey(int index) const
+    {
+        if (index < 0 || index >= rowCount())
+            return std::nullopt;
+        const Row& row = m_rows.at(index);
+        const SensorGroup& group = m_groups.at(row.groupIndex);
+        if (row.sensorIndex < 0)
+            return std::make_pair(group.category, QString{});
+        const QString& id = group.sensors.at(row.sensorIndex).sensorId;
+        if (id.isEmpty())
+            return std::nullopt;
+        return std::make_pair(group.category, id);
+    }
+
     void notifyChanged(int first, int last)
     {
         emit dataChanged(index(first), index(last), {ValueRole, AvailableRole, Qt::AccessibleTextRole});
@@ -332,14 +359,11 @@ public:
             return;
 
         const qreal devicePixelRatio = option.widget != nullptr ? option.widget->devicePixelRatioF() : 1.0;
-        auto cachedRow = m_rows.find(index.row());
-        if (cachedRow == m_rows.end() || cachedRow->logicalWidth != option.rect.width() || cachedRow->devicePixelRatio != devicePixelRatio)
+        auto* cachedRow = m_rows.object(index.row());
+        if (cachedRow == nullptr || cachedRow->logicalWidth != option.rect.width() || cachedRow->devicePixelRatio != devicePixelRatio)
         {
-            CachedRow newRow = createRowPixmap(index, option.rect.width(), devicePixelRatio);
-            if (cachedRow == m_rows.end())
-                cachedRow = m_rows.insert(index.row(), std::move(newRow));
-            else
-                *cachedRow = std::move(newRow);
+            cachedRow = new CachedRow(createRowPixmap(index, option.rect.width(), devicePixelRatio));
+            m_rows.insert(index.row(), cachedRow);
         }
 
         painter->save();
@@ -416,7 +440,7 @@ private:
     QColor m_valueColor;
     QColor m_offlineColor;
     QColor m_groupColor;
-    mutable QHash<int, CachedRow> m_rows;
+    mutable QCache<int, CachedRow> m_rows{kCachedRows};
 };
 
 CpuSensorTree::CpuSensorTree(QWidget* parent)
@@ -452,8 +476,7 @@ CpuSensorTree::CpuSensorTree(QWidget* parent)
     setWrapping(false);
     setMovement(QListView::Static);
     setResizeMode(QListView::Adjust);
-    setLayoutMode(QListView::Batched);
-    setBatchSize(100);
+    setLayoutMode(QListView::SinglePass);
     setSpacing(0);
     setUniformItemSizes(true);
     setWordWrap(false);
@@ -624,15 +647,13 @@ void CpuSensorTree::hideEvent(QHideEvent* event)
 
 void CpuSensorTree::setGroups(const QVector<SensorGroup>& groups)
 {
-    QScrollBar* scrollBar = verticalScrollBar();
-    const int scrollPosition = scrollBar->value();
-    if (!m_model->setGroups(groups))
+    const auto position = m_model->setGroups(groups, verticalScrollBar()->value());
+    if (!position || *position == 0)
         return;
 
-    QTimer::singleShot(0, this, [scrollBar, scrollPosition]()
-    {
-        scrollBar->setValue(qMin(scrollPosition, scrollBar->maximum()));
-    });
+    // 等滚动范围完整后立即恢复，避免延迟回调覆盖用户下一次拖动。
+    doItemsLayout();
+    verticalScrollBar()->setValue(*position);
 }
 
 } // namespace monitor

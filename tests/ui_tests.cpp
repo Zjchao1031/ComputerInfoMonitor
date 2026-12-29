@@ -19,10 +19,16 @@ namespace
 
 using namespace monitor;
 
+[[noreturn]] void fail(const char* message)
+{
+    qCritical("%s", message);
+    std::exit(EXIT_FAILURE);
+}
+
 void check(bool condition, const char* message)
 {
     if (!condition)
-        qFatal("%s", message);
+        fail(message);
 }
 
 void flushEvents()
@@ -201,7 +207,7 @@ void testPages()
             if (widget->accessibleName() == name)
                 return widget;
         }
-        qFatal("card missing");
+        fail("card missing");
     };
 
     MonitorSnapshot snapshot = sample();
@@ -282,11 +288,62 @@ void testPages()
     check(stack->currentWidget() == home && label("powerTitle") == QStringLiteral("CPU 功耗"), "invalid GPU entry or power title");
 }
 
+void testDeepScroll()
+{
+    CpuSensorTree tree;
+    tree.resize(262, 445);
+    tree.show();
+    SensorGroup group{SensorCategory::Clock, QStringLiteral("频率"), {}};
+    for (int i = 0; i < 384; ++i)
+    {
+        group.sensors.append({QString::number(i), QStringLiteral("Clock"),
+            QStringLiteral("Core #%1").arg(i), {3200.0, QStringLiteral("MHz")}});
+    }
+    tree.setGroups({group});
+    tree.doItemsLayout();
+    for (int pass = 0; pass < 10; ++pass)
+        flushEvents();
+
+    QScrollBar* bar = tree.verticalScrollBar();
+    bar->setValue(260);
+    const auto firstVisible = [&]() { return tree.indexAt(QPoint(5, 5)).data().toString(); };
+    const QString anchor = firstVisible();
+    check(bar->value() == 260 && !anchor.isEmpty(), "test list not fully laid out");
+
+    group.sensors.removeLast();
+    tree.setGroups({group});
+    for (int pass = 0; pass < 10; ++pass)
+        flushEvents();
+    check(bar->value() == 260 && firstVisible() == anchor, "list jumped after tail removal");
+
+    group.sensors.removeFirst();
+    tree.setGroups({group});
+    flushEvents();
+    check(firstVisible() == anchor, "sensor moved when rows above it changed");
+
+    SensorGroup other{SensorCategory::Voltage, QStringLiteral("电压"), group.sensors.mid(120)};
+    group.sensors.resize(120);
+    tree.setGroups({group, other});
+    bar->setValue(121);
+    const QString heading = firstVisible();
+    check(heading.startsWith(QStringLiteral("电压")), "test did not align group heading");
+    group.sensors.removeFirst();
+    tree.setGroups({group, other});
+    flushEvents();
+    check(firstVisible() == heading, "group heading scrolled away after removal");
+
+    group.sensors.resize(8);
+    tree.setGroups({group});
+    flushEvents();
+    check(bar->value() == 0 && !firstVisible().isEmpty(), "shortened list left a blank viewport");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    testDeepScroll();
     testHistoryWindow();
     testChartGaps();
     testSensorUpdates();
