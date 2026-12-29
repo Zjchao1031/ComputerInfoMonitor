@@ -1,4 +1,5 @@
 #include "core/monitor_service.h"
+#include "model/history_series_ids.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -56,10 +57,16 @@ int main(int argc, char** argv)
             client->readAll();
             if (++requests != (checkHistory ? 3 : 2))
             {
-                const QByteArray body = R"({"Children":[{"HardwareId":"/amdcpu/0","Text":"Test CPU","Children":[
+                QByteArray body = R"({"Children":[{"HardwareId":"/amdcpu/0","Text":"Test CPU","Children":[
                     {"Type":"Power","SensorId":"/amdcpu/0/power/0","Text":"CPU Package","Value":"40 W"},
                     {"Type":"Clock","SensorId":"/amdcpu/0/clock/1","Text":"Core #1","Value":"4750 MHz"}
                 ]}]})";
+                // P-Core 暂时缺测后恢复，第五次请求才真正切换到普通核心。
+                if (checkHistory && requests < 5)
+                {
+                    body.replace("Core #1", "P-Core #1");
+                    body.replace("4750 MHz", requests == 2 ? "N/A" : "5100 MHz");
+                }
                 client->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                     + QByteArray::number(body.size()) + "\r\n\r\n");
                 QTimer::singleShot(checkHistory && requests == 2 ? 220 : 0, client, [client, body]()
@@ -79,20 +86,42 @@ int main(int argc, char** argv)
     MonitorService service(*settings);
     if (checkHistory)
     {
+        bool genericClock = false;
+        QObject::connect(&service, &MonitorService::snapshotUpdated, &app, [&](const MonitorSnapshot& snapshot)
+        {
+            genericClock = snapshot.cpu.usesGenericCoreClock;
+        });
         QObject::connect(&service, &MonitorService::historyUpdated, &app, [&](const QVector<HistorySeries>& histories)
         {
+            if (genericClock != (requests >= 5))
+            {
+                qCritical() << "Incorrect clock title at request" << requests;
+                app.exit(EXIT_FAILURE);
+                return;
+            }
             if (requests < 4)
                 return;
 
-            const auto& points = histories.constFirst().points;
-            if (points.size() != 3 || points.at(1).link != HistoryPoint::Link::Continuous
-                || points.at(2).link != HistoryPoint::Link::Gap)
+            const auto* power = findHistorySeries(histories, history_id::kCpuPower);
+            const auto* clock = findHistorySeries(histories, history_id::kCpuClock);
+            if (!power || !clock || power->points.size() != requests - 1
+                || power->points.at(1).link != HistoryPoint::Link::Continuous
+                || power->points.at(2).link != HistoryPoint::Link::Gap)
             {
                 qCritical() << "Incorrect continuity across a slow response or a failed request";
                 app.exit(EXIT_FAILURE);
                 return;
             }
-            app.quit();
+            if (requests == 4 && clock->points.size() == 3 && !clock->points.at(1).value
+                && clock->points.constLast().value == 5100.0)
+                return;
+            if (requests == 5 && clock->points.size() == 1 && clock->points.constFirst().value == 4750.0)
+            {
+                app.quit();
+                return;
+            }
+            qCritical() << "Clock history mixed sources or lost samples at request" << requests;
+            app.exit(EXIT_FAILURE);
         });
         service.start();
         return app.exec();

@@ -236,6 +236,10 @@ void MonitorService::handleParseSucceeded(quint64 requestSerial, const MonitorSn
     MonitorSnapshot received = snapshot;
     received.connectionState = ConnectionState::Online;
     received.receivedAt = QDateTime::currentDateTime();
+    // 同一 CPU 短时缺测时只沿用频率标题，空读数仍在曲线上留下断点。
+    if (!received.cpu.maximumPCoreClock.value && m_latestSnapshot.receivedAt.isValid()
+        && received.cpu.name == m_latestSnapshot.cpu.name)
+        received.cpu.usesGenericCoreClock = m_latestSnapshot.cpu.usesGenericCoreClock;
     appendHistory(received);
     m_latestSnapshot = std::move(received);
     m_consecutiveFailures = 0;
@@ -317,7 +321,8 @@ void MonitorService::appendHistory(const MonitorSnapshot& snapshot)
     };
 
     append(history_id::kCpuPower, snapshot.cpu.packagePower, cpuChanged);
-    append(history_id::kCpuClock, snapshot.cpu.maximumPCoreClock, cpuChanged);
+    append(history_id::kCpuClock, snapshot.cpu.maximumPCoreClock,
+        cpuChanged || snapshot.cpu.usesGenericCoreClock != m_latestSnapshot.cpu.usesGenericCoreClock);
     append(history_id::kCpuTemperature, snapshot.cpu.coreMaximumTemperature, cpuChanged);
     append(history_id::kGpuPower, snapshot.gpu.packagePower, gpuChanged);
     append(history_id::kGpuClock, snapshot.gpu.coreClock, gpuChanged);
