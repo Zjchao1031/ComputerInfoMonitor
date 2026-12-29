@@ -16,9 +16,8 @@ qt_standard_project_setup()
 
 set(CMAKE_AUTORCC ON)
 
-qt_add_executable(computer-info-monitor
+add_library(monitor-components OBJECT
     resources/resources.qrc
-    src/main.cpp
     include/core/app_config.h
     include/core/fixed_parameters.h
     include/core/monitor_service.h
@@ -29,6 +28,7 @@ qt_add_executable(computer-info-monitor
     include/ui/cpu_sensor_tree.h
     include/ui/dashboard_page.h
     include/ui/detail_header.h
+    include/ui/elided_label.h
     include/ui/gpu_detail_page.h
     include/ui/history_chart.h
     include/ui/main_window.h
@@ -36,6 +36,7 @@ qt_add_executable(computer-info-monitor
     include/ui/metric_field.h
     include/ui/monitor_card.h
     include/ui/theme.h
+    include/ui/touch_tool_button.h
     src/core/app_config.cpp
     src/core/lhm_json_parser.cpp
     src/core/lhm_json_parser.h
@@ -53,25 +54,47 @@ qt_add_executable(computer-info-monitor
     src/ui/memory_detail_page.cpp
     src/ui/metric_field.cpp
     src/ui/monitor_card.cpp
+    src/ui/reading_display.h
     src/ui/theme.cpp
+    src/ui/touch_tool_button.cpp
 )
 
-target_link_libraries(computer-info-monitor
-    PRIVATE
+target_link_libraries(monitor-components
+    PUBLIC
         Qt6::Core
         Qt6::Network
         Qt6::Widgets
 )
 
-target_include_directories(computer-info-monitor
-    PRIVATE
+target_include_directories(monitor-components
+    PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
 if(MSVC)
-    target_compile_options(computer-info-monitor PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(monitor-components PUBLIC /W4 /permissive- /utf-8)
 else()
-    target_compile_options(computer-info-monitor PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(monitor-components PUBLIC -Wall -Wextra -Wpedantic)
+endif()
+
+qt_add_executable(computer-info-monitor src/main.cpp)
+target_link_libraries(computer-info-monitor PRIVATE monitor-components)
+
+option(BUILD_TESTING "Build the offscreen UI regression tests" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    add_executable(monitor-ui-tests tests/ui_tests.cpp)
+    target_link_libraries(monitor-ui-tests PRIVATE monitor-components)
+    add_test(NAME monitor-ui COMMAND monitor-ui-tests -platform offscreen)
+    if(WIN32 AND EXISTS "$ENV{SystemRoot}/Fonts")
+        # Windows 的 offscreen 插件不一定能找到系统字体，缺少字体时每个数字都按方框计宽。
+        set_tests_properties(monitor-ui PROPERTIES ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+    endif()
+    add_executable(monitor-status-tests tests/status_tests.cpp)
+    target_link_libraries(monitor-status-tests PRIVATE monitor-components)
+    add_test(NAME monitor-status COMMAND monitor-status-tests)
+    add_test(NAME monitor-history COMMAND monitor-status-tests --history)
+    set_tests_properties(monitor-status monitor-history PROPERTIES TIMEOUT 18)
 endif()
 
 set_target_properties(computer-info-monitor PROPERTIES

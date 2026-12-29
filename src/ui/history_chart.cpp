@@ -1,19 +1,19 @@
 #include "ui/history_chart.h"
 
-#include "model/history_series_ids.h"
+#include "reading_display.h"
 #include "ui/theme.h"
 
-#include <QDateTime>
 #include <QEvent>
 #include <QFont>
 #include <QPainter>
-#include <QPainterPath>
+#include <QLineF>
 #include <QPaintEvent>
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QStringLiteral>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -25,30 +25,9 @@ namespace monitor
 namespace
 {
 
-bool hasFiniteValue(const std::optional<double>& value)
-{
-    return value.has_value() && std::isfinite(*value);
-}
-
-QString formatValue(double value, int decimalPlaces)
-{
-    return QString::number(value, 'f', decimalPlaces);
-}
-
-QDateTime latestValidSampleTime(const QVector<HistoryPoint>& points)
-{
-    for (auto iterator = points.crbegin(); iterator != points.crend(); ++iterator)
-    {
-        if (iterator->sampleTime.isValid())
-            return iterator->sampleTime;
-    }
-
-    return {};
-}
-
 QRectF plotRectFor(const QSize& size)
 {
-    return QRectF(44.0, 22.0, static_cast<qreal>(size.width()) - 52.0, static_cast<qreal>(size.height()) - 27.0);
+    return QRectF(52.0, 28.0, size.width() - 60.0, size.height() - 48.0);
 }
 
 } // namespace
@@ -57,100 +36,84 @@ HistoryChart::HistoryChart(const QString& title, const QColor& lineColor, int de
     : QWidget(parent)
     , m_title(title)
     , m_gridPen(QColor(88, 217, 255, 42), 1.0)
-    , m_curvePen(lineColor, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)
+    , m_curvePen(lineColor, 1.6, Qt::SolidLine, Qt::SquareCap)
     , m_titleColor(QColor(theme::kTextPrimary))
     , m_currentColor(QColor(theme::kAccentYellow))
     , m_axisLabelColor(QColor(theme::kTextSecondary))
     , m_decimalPlaces(decimalPlaces)
 {
+    setAccessibleName(title);
     refreshFonts();
-    setMinimumHeight(62);
+    setMinimumHeight(90);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
-void HistoryChart::appendData(const HistorySeries& history, const MetricValue& current)
+void HistoryChart::setTitle(const QString& title)
 {
-    m_current = current;
-    m_unit = history.unit.isEmpty() ? current.unit : history.unit;
-    m_windowSeconds = history.windowSeconds > 0 ? history.windowSeconds : 60;
-    m_sampleIntervalMs = history.sampleIntervalMs > 0 ? history.sampleIntervalMs : 1000;
+    if (m_title == title)
+        return;
 
-    QDateTime latestSampleTime = latestValidSampleTime(m_points);
+    m_title = title;
+    setAccessibleName(title);
+    invalidateStaticLayer();
+    update();
+}
 
-    const qint64 sampleIntervalMilliseconds = std::max<qint64>(1, m_sampleIntervalMs);
-    const qint64 maximumContinuousGapMilliseconds = sampleIntervalMilliseconds * 3 / 2;
-    for (const HistoryPoint& point : history.points)
+void HistoryChart::setData(const HistorySeries* history, const MetricValue* current)
+{
+    QString currentText;
+    if (current != nullptr)
     {
-        if (!point.sampleTime.isValid())
-            continue;
-
-        qint64 logicalMilliseconds = point.sampleTime.toMSecsSinceEpoch() + m_timestampOffsetMs;
-        if (latestSampleTime.isValid())
-        {
-            const qint64 latestMilliseconds = latestSampleTime.toMSecsSinceEpoch();
-            const qint64 gapMilliseconds = logicalMilliseconds - latestMilliseconds;
-            if (gapMilliseconds <= 0)
-                continue;
-
-            // 页面隐藏期间不接收采样点，恢复绘制时压缩时间间隔，使曲线从上次位置连续延伸。
-            if (gapMilliseconds > maximumContinuousGapMilliseconds)
-            {
-                m_timestampOffsetMs -= gapMilliseconds - sampleIntervalMilliseconds;
-                logicalMilliseconds = point.sampleTime.toMSecsSinceEpoch() + m_timestampOffsetMs;
-            }
-        }
-
-        HistoryPoint logicalPoint = point;
-        logicalPoint.sampleTime = point.sampleTime.addMSecs(m_timestampOffsetMs);
-        m_points.append(logicalPoint);
-        latestSampleTime = logicalPoint.sampleTime;
+        const QString unit = current->unit.isEmpty() && history != nullptr ? history->unit : current->unit;
+        const QString number = hasReading(current->value, isCapacityUnit(unit))
+            ? readingNumber(*current->value, m_decimalPlaces) : QStringLiteral("--");
+        currentText = unit.isEmpty() ? number : QStringLiteral("%1 %2").arg(number, unit);
     }
 
-    trimPoints();
+    const int window = history != nullptr ? history->windowSeconds : 0;
+    const int interval = history != nullptr ? history->sampleIntervalMs : 0;
+    const bool capacity = history && isCapacityUnit(history->unit);
+    // 历史窗口完全为空时，后续缺测不改变画面。最后一个有效点过期仍需清屏。
+    const bool empty = !history || std::none_of(history->points.crbegin(), history->points.crend(),
+        [capacity](const HistoryPoint& point) { return hasReading(point.value, capacity); });
+    const bool samePoints = empty ? m_points.isEmpty() :
+        (m_points.size() == history->points.size() && m_points.constData() == history->points.constData());
+    const bool sameHistory = samePoints && m_windowSeconds == window && m_sampleIntervalMs == interval && m_capacity == capacity;
+    if (sameHistory && m_currentText == currentText)
+        return;
 
-    if (isVisible())
-        update();
-}
+    if (m_windowSeconds != window)
+        invalidateStaticLayer();
 
-void HistoryChart::appendData(const QVector<HistorySeries>& histories, const char* identifier, const MetricValue& current)
-{
-    const HistorySeries* history = findHistorySeries(histories, identifier);
-    if (history != nullptr)
-        appendData(*history, current);
-}
-
-void HistoryChart::trimPoints()
-{
-    const QDateTime latestSampleTime = latestValidSampleTime(m_points);
-
-    if (!latestSampleTime.isValid())
+    if (m_currentText != currentText)
     {
-        m_points.clear();
+        m_currentText = currentText;
+        setAccessibleDescription(currentText);
+    }
+    if (sameHistory)
+    {
+        update(0, 0, width(), 22);
         return;
     }
 
-    const QDateTime windowStartTime = latestSampleTime.addSecs(-m_windowSeconds);
-    int removeCount = 0;
-    for (const HistoryPoint& point : m_points)
-    {
-        if (point.sampleTime.isValid() && point.sampleTime >= windowStartTime)
-            break;
-
-        ++removeCount;
-    }
-
-    if (removeCount > 0)
-        m_points.remove(0, removeCount);
+    m_windowSeconds = window;
+    m_sampleIntervalMs = interval;
+    m_capacity = capacity;
+    m_points = empty ? QVector<HistoryPoint>{} : history->points;
+    update();
 }
 
 void HistoryChart::refreshFonts()
 {
     m_titleFont = font();
-    m_titleFont.setPointSizeF(9.0);
+    m_titleFont.setPixelSize(14);
     m_titleFont.setWeight(QFont::DemiBold);
 
+    m_currentFont = m_titleFont;
+    m_currentFont.setPixelSize(17);
+
     m_axisFont = font();
-    m_axisFont.setPointSizeF(7.5);
+    m_axisFont.setPixelSize(11);
 }
 
 void HistoryChart::invalidateStaticLayer()
@@ -178,7 +141,7 @@ void HistoryChart::ensureStaticLayer()
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setFont(m_titleFont);
     painter.setPen(m_titleColor);
-    painter.drawText(QRectF(0.0, 0.0, static_cast<qreal>(width()) * 0.62, 18.0), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+    painter.drawText(QRectF(0.0, 0.0, width() * 0.62, 22.0), Qt::AlignLeft | Qt::AlignVCenter, m_title);
 
     const QRectF plotRect = plotRectFor(size());
     if (plotRect.width() > 1.0 && plotRect.height() > 1.0)
@@ -188,6 +151,14 @@ void HistoryChart::ensureStaticLayer()
         {
             const qreal y = plotRect.top() + plotRect.height() * static_cast<qreal>(line) / 2.0;
             painter.drawLine(QPointF(plotRect.left(), y), QPointF(plotRect.right(), y));
+        }
+        if (m_windowSeconds > 0)
+        {
+            painter.setFont(m_axisFont);
+            painter.setPen(m_axisLabelColor);
+            const QRectF labels(plotRect.left(), plotRect.bottom() + 2.0, plotRect.width(), 17.0);
+            painter.drawText(labels, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("-%1 s").arg(m_windowSeconds));
+            painter.drawText(labels, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("0 s"));
         }
     }
 
@@ -210,57 +181,26 @@ void HistoryChart::paintEvent(QPaintEvent* event)
 
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QString currentText = m_current.isAvailable() ? QStringLiteral("%1 %2").arg(formatValue(*m_current.value, m_decimalPlaces), m_unit) : QStringLiteral("-- %1").arg(m_unit);
-    painter.setFont(m_titleFont);
+    painter.setFont(m_currentFont);
     painter.setPen(m_currentColor);
-    painter.drawText(QRectF(static_cast<qreal>(width()) * 0.45, 0.0, static_cast<qreal>(width()) * 0.55, 18.0), Qt::AlignRight | Qt::AlignVCenter, currentText);
+    painter.drawText(QRectF(width() * 0.45, 0.0, width() * 0.55, 22.0), Qt::AlignRight | Qt::AlignVCenter, m_currentText);
+
+    if (event->rect().bottom() < 22)
+        return;
 
     const QRectF plotRect = plotRectFor(size());
     if (plotRect.width() <= 1.0 || plotRect.height() <= 1.0)
         return;
 
-    QDateTime firstTime;
-    QDateTime lastTime;
-
-    for (const HistoryPoint& point : m_points)
-    {
-        if (!point.sampleTime.isValid())
-            continue;
-
-        if (!firstTime.isValid())
-            firstTime = point.sampleTime;
-        lastTime = point.sampleTime;
-    }
-
-    qint64 startMilliseconds = 0;
-    qint64 endMilliseconds = 1;
-    if (firstTime.isValid() && lastTime.isValid())
-    {
-        QDateTime visibleStartTime = firstTime;
-        const qint64 windowMilliseconds = static_cast<qint64>(m_windowSeconds) * 1000;
-        if (windowMilliseconds > 0)
-        {
-            const QDateTime windowStartTime = lastTime.addMSecs(-windowMilliseconds);
-            if (windowStartTime > visibleStartTime)
-                visibleStartTime = windowStartTime;
-        }
-
-        startMilliseconds = visibleStartTime.toMSecsSinceEpoch();
-        endMilliseconds = lastTime.toMSecsSinceEpoch();
-        if (endMilliseconds <= startMilliseconds)
-            endMilliseconds = startMilliseconds + 1000;
-    }
-
+    const qint64 windowMs = std::max<qint64>(1, static_cast<qint64>(m_windowSeconds) * 1000);
+    const qint64 endMs = m_points.isEmpty() ? 0 : m_points.constLast().sampleTimeMs;
+    const qint64 startMs = endMs - windowMs;
     bool hasVisibleValue = false;
     double dataMinimumValue = 0.0;
     double dataMaximumValue = 0.0;
-    for (const HistoryPoint& point : m_points)
+    for (const HistoryPoint& point : std::as_const(m_points))
     {
-        if (!hasFiniteValue(point.value) || !point.sampleTime.isValid())
-            continue;
-
-        const qint64 sampleMilliseconds = point.sampleTime.toMSecsSinceEpoch();
-        if (sampleMilliseconds < startMilliseconds || sampleMilliseconds > endMilliseconds)
+        if (point.sampleTimeMs < startMs || !hasReading(point.value, m_capacity))
             continue;
 
         const double value = *point.value;
@@ -277,75 +217,95 @@ void HistoryChart::paintEvent(QPaintEvent* event)
         }
     }
 
-    double minimumValue = 0.0;
-    double maximumValue = 0.0;
-    if (hasVisibleValue)
-    {
-        minimumValue = dataMinimumValue;
-        maximumValue = dataMaximumValue;
-        const double range = maximumValue - minimumValue;
-        if (range <= std::numeric_limits<double>::epsilon())
-        {
-            const double padding = std::max(1.0, std::abs(maximumValue) * 0.05);
-            minimumValue -= padding;
-            maximumValue += padding;
-        }
-        else
-        {
-            minimumValue -= range * 0.08;
-            maximumValue += range * 0.08;
-        }
-    }
-
     painter.setFont(m_axisFont);
-
-    if (hasVisibleValue)
+    painter.setPen(m_axisLabelColor);
+    if (!hasVisibleValue)
     {
-        painter.setPen(m_axisLabelColor);
-        const double middleValue = (minimumValue + maximumValue) / 2.0;
-        painter.drawText(QRectF(0.0, plotRect.top() - 8.0, 40.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, formatValue(maximumValue, m_decimalPlaces));
-        painter.drawText(QRectF(0.0, plotRect.center().y() - 8.0, 40.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, formatValue(middleValue, m_decimalPlaces));
-        painter.drawText(QRectF(0.0, plotRect.bottom() - 8.0, 40.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, formatValue(minimumValue, m_decimalPlaces));
+        painter.drawText(plotRect, Qt::AlignCenter, QStringLiteral("暂无读数"));
+        return;
     }
 
-    if (!firstTime.isValid() || !lastTime.isValid() || !hasVisibleValue)
-        return;
-
-    const double range = maximumValue - minimumValue;
-    QPainterPath path;
-    bool previousPointValid = false;
-    qint64 previousSampleMilliseconds = 0;
-    const double maximumExpectedGapMilliseconds = static_cast<double>(m_sampleIntervalMs) * 1.5;
-    for (const HistoryPoint& point : m_points)
+    const double range = dataMaximumValue - dataMinimumValue;
+    // 小幅波动也要保证三条刻度在指定小数位下互不重复。
+    const double tick = std::pow(10.0, -m_decimalPlaces);
+    const double padding = range <= std::numeric_limits<double>::epsilon()
+        ? std::max(1.0, std::abs(dataMaximumValue) * 0.05) : std::max(range * 0.08, tick - range / 2.0);
+    const double minimumValue = m_capacity ? std::max(0.0, dataMinimumValue - padding) : dataMinimumValue - padding;
+    const double maximumValue = std::max(dataMaximumValue + padding, minimumValue + 2.0 * tick);
+    const double scale = maximumValue - minimumValue;
+    if (!std::isfinite(scale) || scale <= 0)
     {
-        if (!hasFiniteValue(point.value) || !point.sampleTime.isValid())
+        painter.drawText(plotRect, Qt::AlignCenter, QStringLiteral("读数超出显示范围"));
+        return;
+    }
+    const std::array<QString, 3> ticks{
+        readingNumber(maximumValue, m_decimalPlaces),
+        readingNumber(maximumValue - scale / 2.0, m_decimalPlaces),
+        readingNumber(minimumValue, m_decimalPlaces)
+    };
+    // 极大量级的相邻值可能舍入为同一文本。全部相同时只保留中线，否则优先显示上下界。
+    const bool sameBounds = ticks.front() == ticks.back();
+    const bool showMiddle = sameBounds || (ticks[1] != ticks.front() && ticks[1] != ticks.back());
+    for (int line = 0; line <= 2; ++line)
+    {
+        if ((line == 1 && !showMiddle) || (line != 1 && sameBounds))
+            continue;
+        const qreal y = plotRect.top() + plotRect.height() * line / 2.0;
+        painter.drawText(QRectF(0.0, y - 8.0, 50.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, ticks[line]);
+    }
+
+    // 服务知道相邻两次采样间是否中断。仅在没有这项信息时按时间间隔判断。
+    const qint64 maxGapMs = static_cast<qint64>(m_sampleIntervalMs) * 3 / 2;
+    // 软件光栅化时直接批量绘制线段，避免为密集折线构造描边路径。
+    QVector<QLineF> segments;
+    segments.reserve(m_points.size());
+    const HistoryPoint* previous = nullptr;
+    QPointF lastPosition;
+    bool singlePoint = false;
+    painter.setPen(m_curvePen);
+    for (const HistoryPoint& point : std::as_const(m_points))
+    {
+        if (point.sampleTimeMs < startMs)
+            continue;
+
+        const bool valid = hasReading(point.value, m_capacity);
+        const bool continuous = valid && previous != nullptr && point.sampleTimeMs > previous->sampleTimeMs
+            && (point.link == HistoryPoint::Link::Continuous
+                || (point.link == HistoryPoint::Link::ByInterval && point.sampleTimeMs - previous->sampleTimeMs <= maxGapMs));
+        if (!continuous && singlePoint)
+            painter.drawPoint(lastPosition);
+
+        if (!valid)
         {
-            previousPointValid = false;
+            previous = nullptr;
+            singlePoint = false;
             continue;
         }
 
-        const qint64 sampleMilliseconds = point.sampleTime.toMSecsSinceEpoch();
-        if (sampleMilliseconds < startMilliseconds)
-            continue;
+        const qreal x = static_cast<qreal>(point.sampleTimeMs - startMs) / windowMs;
+        const qreal y = (maximumValue - *point.value) / scale;
+        const QPointF position(plotRect.left() + x * plotRect.width(), plotRect.top() + y * plotRect.height());
+        if (continuous)
+        {
+            // 同一段内的水平折线只画一次，断点后的首条线段必须单独起笔。
+            if (!singlePoint && position.y() == lastPosition.y() && segments.constLast().y1() == position.y())
+                segments.last().setP2(position);
+            else
+                segments.append(QLineF(lastPosition, position));
+        }
+        lastPosition = position;
 
-        if (previousPointValid && static_cast<double>(sampleMilliseconds - previousSampleMilliseconds) > maximumExpectedGapMilliseconds)
-            previousPointValid = false;
-
-        const qreal xRatio = static_cast<qreal>(sampleMilliseconds - startMilliseconds) / static_cast<qreal>(endMilliseconds - startMilliseconds);
-        const double plottedValue = std::clamp(*point.value, minimumValue, maximumValue);
-        const qreal yRatio = static_cast<qreal>((maximumValue - plottedValue) / range);
-        const QPointF position(plotRect.left() + xRatio * plotRect.width(), plotRect.top() + yRatio * plotRect.height());
-
-        if (!previousPointValid)
-            path.moveTo(position);
-        else
-            path.lineTo(position);
-        previousPointValid = true;
-        previousSampleMilliseconds = sampleMilliseconds;
+        singlePoint = !continuous;
+        previous = &point;
     }
 
-    painter.setPen(m_curvePen);
-    painter.drawPath(path);
+    painter.drawLines(segments);
+    if (previous != nullptr)
+    {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(m_curvePen.color());
+        painter.drawEllipse(lastPosition, 2.5, 2.5);
+    }
 }
 
 void HistoryChart::resizeEvent(QResizeEvent* event)

@@ -1,6 +1,7 @@
 #include "ui/cpu_detail_page.h"
 
 #include "model/history_series_ids.h"
+#include "reading_display.h"
 #include "ui/cpu_sensor_tree.h"
 #include "ui/detail_header.h"
 #include "ui/history_chart.h"
@@ -34,7 +35,7 @@ CpuDetailPage::CpuDetailPage(QWidget* parent)
     chartLayout->setContentsMargins(0, 0, 0, 0);
     chartLayout->setSpacing(4);
     m_powerChart = new HistoryChart(QStringLiteral("CPU Package 功耗"), QColor(theme::kAccentYellow), 1, this);
-    m_clockChart = new HistoryChart(QStringLiteral("P-Core 最高频率"), QColor(theme::kAccentCyan), 1, this);
+    m_clockChart = new HistoryChart(cpuClockTitle(), QColor(theme::kAccentCyan), 1, this);
     m_temperatureChart = new HistoryChart(QStringLiteral("Core Max 温度"), QColor(theme::kOffline), 1, this);
     chartLayout->addWidget(m_powerChart);
     chartLayout->addWidget(m_clockChart);
@@ -43,30 +44,40 @@ CpuDetailPage::CpuDetailPage(QWidget* parent)
     m_sensorTree = new CpuSensorTree(this);
     connect(m_sensorTree, &CpuSensorTree::scrollingChanged, this, &CpuDetailPage::handleSensorScrollingChanged);
 
-    bodyLayout->addLayout(chartLayout, 7);
-    bodyLayout->addWidget(m_sensorTree, 3);
+    bodyLayout->addLayout(chartLayout, 3);
+    bodyLayout->addWidget(m_sensorTree, 2);
     rootLayout->addLayout(bodyLayout, 1);
 }
 
-void CpuDetailPage::setSnapshot(const CpuSnapshot& snapshot)
+void CpuDetailPage::setSnapshot(const MonitorSnapshot& snapshot, const QVector<HistorySeries>& histories)
 {
-    m_snapshot = snapshot;
-    m_header->setTitle(snapshot.name);
-    if (!m_sensorUpdatesPaused)
-        m_sensorTree->setGroups(snapshot.sensorGroups);
-}
+    const CpuSnapshot& cpu = snapshot.cpu;
+    m_header->setSnapshot(cpu.name.isEmpty() ? QStringLiteral("CPU") : cpu.name, snapshot);
+    m_powerChart->setData(findHistorySeries(histories, history_id::kCpuPower), &cpu.packagePower);
+    m_clockChart->setTitle(cpuClockTitle(cpu.usesGenericCoreClock));
+    m_clockChart->setData(findHistorySeries(histories, history_id::kCpuClock), &cpu.maximumPCoreClock);
+    m_temperatureChart->setData(findHistorySeries(histories, history_id::kCpuTemperature), &cpu.coreMaximumTemperature);
 
-void CpuDetailPage::appendHistorySeries(const QVector<HistorySeries>& histories)
-{
-    m_powerChart->appendData(histories, history_id::kCpuPower, m_snapshot.packagePower);
-    m_clockChart->appendData(histories, history_id::kCpuClock, m_snapshot.maximumPCoreClock);
-    m_temperatureChart->appendData(histories, history_id::kCpuTemperature, m_snapshot.coreMaximumTemperature);
+    if (m_sensorUpdatesPaused)
+    {
+        m_pendingGroups = cpu.sensorGroups;
+        m_hasPendingGroups = true;
+    }
+    else
+    {
+        m_sensorTree->setGroups(cpu.sensorGroups);
+    }
 }
 
 void CpuDetailPage::handleSensorScrollingChanged(bool scrolling)
 {
-    // 松手后等待下一次快照，使右侧列表与正常采样节拍重新同步。
     m_sensorUpdatesPaused = scrolling;
+    if (!scrolling && m_hasPendingGroups)
+    {
+        m_sensorTree->setGroups(m_pendingGroups);
+        m_pendingGroups.clear();
+        m_hasPendingGroups = false;
+    }
 }
 
 } // namespace monitor

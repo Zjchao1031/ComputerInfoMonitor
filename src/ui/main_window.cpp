@@ -8,9 +8,9 @@
 
 #include <QCloseEvent>
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QPaintEvent>
 #include <QPainter>
@@ -18,10 +18,10 @@
 #include <QStackedWidget>
 #include <QStringLiteral>
 #include <QTimer>
+#include <QTouchEvent>
 #include <QVBoxLayout>
 #include <QWidget>
-
-#include <utility>
+#include <QWindow>
 
 namespace monitor
 {
@@ -59,46 +59,6 @@ constexpr int kSafeAreaLeft = 180;
 constexpr int kSafeAreaTop = 29;
 constexpr int kSafeAreaRight = 180;
 constexpr int kSafeAreaBottom = 82;
-
-QVector<HistorySeries> historySeriesAfter(const QVector<HistorySeries>& histories, const QDateTime& cutoff)
-{
-    QVector<HistorySeries> selectedHistories;
-    selectedHistories.reserve(histories.size());
-    for (const HistorySeries& history : histories)
-    {
-        QVector<HistoryPoint> selectedPoints;
-        selectedPoints.reserve(history.points.size());
-        for (const HistoryPoint& point : history.points)
-        {
-            if (point.sampleTime.isValid() && point.sampleTime > cutoff)
-                selectedPoints.append(point);
-        }
-
-        if (selectedPoints.isEmpty())
-            continue;
-
-        HistorySeries selectedHistory = history;
-        selectedHistory.points = std::move(selectedPoints);
-        selectedHistories.append(std::move(selectedHistory));
-    }
-
-    return selectedHistories;
-}
-
-QDateTime latestHistorySampleTime(const QVector<HistorySeries>& histories)
-{
-    QDateTime latestSampleTime;
-    for (const HistorySeries& history : histories)
-    {
-        for (const HistoryPoint& point : history.points)
-        {
-            if (point.sampleTime.isValid() && (!latestSampleTime.isValid() || point.sampleTime > latestSampleTime))
-                latestSampleTime = point.sampleTime;
-        }
-    }
-
-    return latestSampleTime;
-}
 
 } // namespace
 
@@ -161,14 +121,9 @@ void MainWindow::setSnapshot(const MonitorSnapshot& snapshot)
 
 void MainWindow::setHistorySeries(const QVector<HistorySeries>& histories)
 {
-    const PageId page = currentPageId();
-    if (page != PageId::Cpu && page != PageId::Gpu && page != PageId::Memory)
-        return;
-    if (!m_historyResumeTime.isValid())
-        return;
-
-    m_pendingHistories = historySeriesAfter(histories, m_historyResumeTime);
-    if (m_pendingHistories.isEmpty())
+    // 保存隐式共享的完整窗口，切页时可立即显示最近一段采样，隐藏页不重绘。
+    m_histories = histories;
+    if (currentPageId() == PageId::Dashboard)
         return;
 
     markCurrentPageDirty();
@@ -207,6 +162,95 @@ void MainWindow::closeEvent(QCloseEvent* event)
     QCoreApplication::quit();
 }
 
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    if (auto* handle = windowHandle())
+        handle->installEventFilter(this);
+}
+
+void MainWindow::cancelTouch(const QPointingDevice* device)
+{
+    if (!m_touchTarget)
+        return;
+
+    QTouchEvent cancel(QEvent::TouchCancel, device);
+    QCoreApplication::sendEvent(m_touchTarget, &cancel);
+    m_touchTarget.clear();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched != windowHandle())
+        return QMainWindow::eventFilter(watched, event);
+
+    const auto type = event->type();
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease || type == QEvent::MouseMove)
+    {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->source() == Qt::MouseEventSynthesizedByQt)
+        {
+            if (type == QEvent::MouseMove)
+                return m_multiTouch;
+            m_synthesizedMouseDown = type == QEvent::MouseButtonPress;
+        }
+        return false;
+    }
+
+    if (type != QEvent::TouchBegin && type != QEvent::TouchUpdate && type != QEvent::TouchEnd && type != QEvent::TouchCancel)
+        return QMainWindow::eventFilter(watched, event);
+
+    return handleWindowTouch(static_cast<QTouchEvent*>(event));
+}
+
+bool MainWindow::handleWindowTouch(QTouchEvent* event)
+{
+    const auto type = event->type();
+    if (type == QEvent::TouchCancel || type == QEvent::TouchBegin)
+    {
+        m_multiTouch = false;
+        cancelTouch(event->pointingDevice());
+        if (type == QEvent::TouchCancel)
+            return false;
+    }
+
+    // Qt 会把同一帧拆成不同控件上的单指事件，需在分发前取消整个手势。
+    if (!m_multiTouch && event->points().size() > 1)
+    {
+        m_multiTouch = true;
+        cancelTouch(event->pointingDevice());
+    }
+    if (m_multiTouch)
+    {
+        if (type == QEvent::TouchEnd)
+            m_multiTouch = false;
+        // 保留滚动条已合成的鼠标释放事件。
+        event->setAccepted(!m_synthesizedMouseDown);
+        return true;
+    }
+
+    // 原生取消后触点 ID 可能马上复用。每次以首触位置选定目标，整段手势都发给它。
+    if (type == QEvent::TouchBegin && event->points().size() == 1)
+    {
+        m_touchTarget = childAt(mapFromGlobal(event->points().constFirst().globalPosition()).toPoint());
+        while (m_touchTarget && !m_touchTarget->testAttribute(Qt::WA_AcceptTouchEvents))
+            m_touchTarget = m_touchTarget->parentWidget();
+    }
+    if (!m_touchTarget)
+    {
+        if (!m_synthesizedMouseDown || type == QEvent::TouchBegin)
+            return false;
+        event->ignore();
+        return true;
+    }
+
+    QCoreApplication::sendEvent(m_touchTarget, event);
+    if (type == QEvent::TouchEnd)
+        m_touchTarget.clear();
+    event->accept();
+    return true;
+}
+
 void MainWindow::showPage(QWidget* page)
 {
     m_pageStack->setCurrentWidget(page);
@@ -224,7 +268,8 @@ void MainWindow::showCpuDetailPage()
 
 void MainWindow::showGpuDetailPage()
 {
-    showPage(m_gpuDetailPage);
+    if (m_latestSnapshot.hasDiscreteGpu)
+        showPage(m_gpuDetailPage);
 }
 
 void MainWindow::showMemoryDetailPage()
@@ -235,16 +280,6 @@ void MainWindow::showMemoryDetailPage()
 void MainWindow::handleCurrentPageChanged(int index)
 {
     setPageUpdatesEnabled(index);
-    m_pendingHistories.clear();
-    m_historyResumeTime = QDateTime{};
-
-    const PageId page = currentPageId();
-    if (page == PageId::Cpu || page == PageId::Gpu || page == PageId::Memory)
-    {
-        // 以进入详情页时的最新采样时间为基线，避免补绘停留在主页面期间产生的历史点。
-        m_historyResumeTime = m_latestSnapshot.receivedAt.isValid() ? m_latestSnapshot.receivedAt : QDateTime::currentDateTime();
-    }
-
     refreshCurrentPage();
 }
 
@@ -307,31 +342,13 @@ void MainWindow::refreshPage(PageId page)
         m_dashboardPage->setSnapshot(m_latestSnapshot);
         break;
     case PageId::Cpu:
-        m_cpuDetailPage->setSnapshot(m_latestSnapshot.cpu);
-        if (!m_pendingHistories.isEmpty())
-        {
-            m_historyResumeTime = latestHistorySampleTime(m_pendingHistories);
-            m_cpuDetailPage->appendHistorySeries(m_pendingHistories);
-            m_pendingHistories.clear();
-        }
+        m_cpuDetailPage->setSnapshot(m_latestSnapshot, m_histories);
         break;
     case PageId::Gpu:
-        m_gpuDetailPage->setSnapshot(m_latestSnapshot.gpu);
-        if (!m_pendingHistories.isEmpty())
-        {
-            m_historyResumeTime = latestHistorySampleTime(m_pendingHistories);
-            m_gpuDetailPage->appendHistorySeries(m_pendingHistories);
-            m_pendingHistories.clear();
-        }
+        m_gpuDetailPage->setSnapshot(m_latestSnapshot, m_histories);
         break;
     case PageId::Memory:
-        m_memoryDetailPage->setSnapshot(m_latestSnapshot.memory);
-        if (!m_pendingHistories.isEmpty())
-        {
-            m_historyResumeTime = latestHistorySampleTime(m_pendingHistories);
-            m_memoryDetailPage->appendHistorySeries(m_pendingHistories);
-            m_pendingHistories.clear();
-        }
+        m_memoryDetailPage->setSnapshot(m_latestSnapshot, m_histories);
         break;
     case PageId::Count:
         break;

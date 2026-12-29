@@ -1,19 +1,15 @@
 #include "ui/dashboard_page.h"
 
+#include "reading_display.h"
 #include "ui/connection_status_widget.h"
 #include "ui/metric_field.h"
 #include "ui/monitor_card.h"
-#include "ui/theme.h"
 
-#include <QDateTime>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QStringLiteral>
 #include <QVBoxLayout>
-
-#include <cmath>
 
 namespace monitor
 {
@@ -21,8 +17,8 @@ namespace monitor
 namespace
 {
 
-constexpr int kHardwareCardsHeight = 212;
-constexpr int kMemoryCardHeight = 130;
+constexpr int kHardwareCardsHeight = 220;
+constexpr int kMemoryCardHeight = 112;
 
 } // namespace
 
@@ -33,7 +29,7 @@ DashboardPage::DashboardPage(QWidget* parent)
 
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(0, 0, 0, 0);
-    rootLayout->setSpacing(8);
+    rootLayout->setSpacing(10);
 
     rootLayout->addWidget(createHeader(this));
 
@@ -60,30 +56,34 @@ void DashboardPage::setSnapshot(const MonitorSnapshot& snapshot)
 {
     m_cpuCard->setHardwareName(snapshot.cpu.name);
     m_cpuPowerField->setValue(snapshot.cpu.packagePower);
+    m_cpuClockField->setLabel(cpuClockTitle(snapshot.cpu.usesGenericCoreClock));
     m_cpuClockField->setValue(snapshot.cpu.maximumPCoreClock);
     m_cpuTemperatureField->setValue(snapshot.cpu.coreMaximumTemperature);
 
-    const GpuSnapshot gpuSnapshot = snapshot.hasDiscreteGpu ? snapshot.gpu : GpuSnapshot{};
-    m_gpuCard->setHardwareName(gpuSnapshot.name);
-    m_gpuPowerField->setValue(gpuSnapshot.packagePower);
-    m_gpuClockField->setValue(gpuSnapshot.coreClock);
-    m_gpuTemperatureField->setValue(gpuSnapshot.coreTemperature);
-    m_gpuMemoryField->setValue(gpuSnapshot.memoryUsed, 0);
+    m_gpuCard->setInteractive(snapshot.hasDiscreteGpu);
+    m_gpuCard->setHardwareName(snapshot.hasDiscreteGpu ? snapshot.gpu.name :
+        (snapshot.receivedAt.isValid() ? QStringLiteral("未检测到独立显卡") : QStringLiteral("等待数据")));
+    m_gpuPowerField->setVisible(snapshot.hasDiscreteGpu);
+    m_gpuClockField->setVisible(snapshot.hasDiscreteGpu);
+    m_gpuTemperatureField->setVisible(snapshot.hasDiscreteGpu);
+    m_gpuMemoryField->setVisible(snapshot.hasDiscreteGpu);
+    if (snapshot.hasDiscreteGpu)
+    {
+        m_gpuPowerField->setValue(snapshot.gpu.packagePower);
+        m_gpuClockField->setValue(snapshot.gpu.coreClock);
+        m_gpuTemperatureField->setValue(snapshot.gpu.coreTemperature);
+        m_gpuMemoryField->setValue(snapshot.gpu.memoryUsed, 0);
+    }
 
-    m_memoryValueLabel->setText(formatMemoryUsage(snapshot.memory));
-
-    if (snapshot.cpuGpuTotalPower.value.has_value() && std::isfinite(*snapshot.cpuGpuTotalPower.value))
-        m_totalPowerValueLabel->setText(QString::number(*snapshot.cpuGpuTotalPower.value, 'f', 1));
+    m_memoryUsage->setSnapshot(snapshot.memory);
+    m_totalPowerTitleLabel->setText(snapshot.hasDiscreteGpu ? QStringLiteral("CPU + GPU 功耗") : QStringLiteral("CPU 功耗"));
+    if (hasReading(snapshot.cpuGpuTotalPower))
+        m_totalPowerValueLabel->setText(readingNumber(*snapshot.cpuGpuTotalPower.value, 1));
     else
         m_totalPowerValueLabel->setText(QStringLiteral("--"));
 
     m_totalPowerUnitLabel->setText(snapshot.cpuGpuTotalPower.unit.isEmpty() ? QStringLiteral("W") : snapshot.cpuGpuTotalPower.unit);
-    m_connectionStatus->setStatus(snapshot.connectionState);
-
-    if (snapshot.receivedAt.isValid())
-        m_lastUpdatedLabel->setText(QStringLiteral("最后更新 %1").arg(snapshot.receivedAt.toString(QStringLiteral("HH:mm:ss"))));
-    else
-        m_lastUpdatedLabel->setText(QStringLiteral("暂无更新时间"));
+    m_connectionStatus->setSnapshot(snapshot);
 }
 
 QWidget* DashboardPage::createHeader(QWidget* parent)
@@ -92,58 +92,35 @@ QWidget* DashboardPage::createHeader(QWidget* parent)
     header->setObjectName(QStringLiteral("statusHeader"));
     header->setFixedHeight(40);
 
-    auto* layout = new QGridLayout(header);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    auto* leftContainer = new QWidget(header);
-    auto* leftLayout = new QHBoxLayout(leftContainer);
-    leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->setSpacing(16);
-
-    auto* titleLabel = new QLabel(QStringLiteral("PC 监控"), leftContainer);
+    auto* layout = new QHBoxLayout(header);
+    layout->setContentsMargins(6, 0, 6, 0);
+    auto* titleLabel = new QLabel(QStringLiteral("PC 监控"), header);
     titleLabel->setObjectName(QStringLiteral("pageTitle"));
-
-    m_lastUpdatedLabel = new QLabel(leftContainer);
-    m_lastUpdatedLabel->setObjectName(QStringLiteral("lastUpdated"));
-    m_lastUpdatedLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-
-    leftLayout->addWidget(titleLabel);
-    leftLayout->addWidget(m_lastUpdatedLabel);
-    leftLayout->addStretch();
-
     m_connectionStatus = new ConnectionStatusWidget(header);
-
-    auto* rightSpacer = new QWidget(header);
-    layout->addWidget(leftContainer, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
-    layout->addWidget(m_connectionStatus, 0, 1, Qt::AlignCenter);
-    layout->addWidget(rightSpacer, 0, 2);
-    layout->setColumnStretch(0, 1);
-    layout->setColumnStretch(2, 1);
+    layout->addWidget(titleLabel, 1);
+    layout->addWidget(m_connectionStatus);
     return header;
 }
 
 MonitorCard* DashboardPage::createCpuCard(QWidget* parent)
 {
     auto* card = new MonitorCard(QStringLiteral("CPU"), parent);
-    card->setInteractive(true);
 
     m_cpuPowerField = new MetricField(QStringLiteral("功耗"), card);
-    m_cpuClockField = new MetricField(QStringLiteral("P-Core 最高频率"), card);
+    m_cpuClockField = new MetricField(cpuClockTitle(), card);
     m_cpuTemperatureField = new MetricField(QStringLiteral("Core Max 温度"), card);
 
     card->bodyLayout()->addWidget(m_cpuPowerField);
     card->bodyLayout()->addWidget(m_cpuClockField);
     card->bodyLayout()->addWidget(m_cpuTemperatureField);
     card->bodyLayout()->addStretch();
-    connect(card, &MonitorCard::activated, this, &DashboardPage::cpuRequested);
+    connect(card, &MonitorCard::clicked, this, &DashboardPage::cpuRequested);
     return card;
 }
 
 MonitorCard* DashboardPage::createGpuCard(QWidget* parent)
 {
     auto* card = new MonitorCard(QStringLiteral("GPU"), parent);
-    card->setInteractive(true);
 
     m_gpuPowerField = new MetricField(QStringLiteral("功耗"), card);
     m_gpuClockField = new MetricField(QStringLiteral("GPU Core 频率"), card);
@@ -155,34 +132,18 @@ MonitorCard* DashboardPage::createGpuCard(QWidget* parent)
     card->bodyLayout()->addWidget(m_gpuTemperatureField);
     card->bodyLayout()->addWidget(m_gpuMemoryField);
     card->bodyLayout()->addStretch();
-    connect(card, &MonitorCard::activated, this, &DashboardPage::gpuRequested);
+    connect(card, &MonitorCard::clicked, this, &DashboardPage::gpuRequested);
     return card;
 }
 
 MonitorCard* DashboardPage::createMemoryCard(QWidget* parent)
 {
     auto* card = new MonitorCard(QStringLiteral("内存"), parent);
-    card->setInteractive(true);
 
-    auto* memoryLayout = new QHBoxLayout();
-    memoryLayout->setContentsMargins(0, 0, 0, 0);
-    memoryLayout->setSpacing(12);
-
-    auto* memoryLabel = new QLabel(QStringLiteral("已使用/总容量"), card);
-    memoryLabel->setObjectName(QStringLiteral("metricLabel"));
-    memoryLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-
-    m_memoryValueLabel = new QLabel(card);
-    m_memoryValueLabel->setObjectName(QStringLiteral("memoryValue"));
-    m_memoryValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-    memoryLayout->addWidget(memoryLabel);
-    memoryLayout->addStretch();
-    memoryLayout->addWidget(m_memoryValueLabel);
-
-    card->bodyLayout()->addLayout(memoryLayout);
+    m_memoryUsage = new MemoryUsage(card);
+    card->bodyLayout()->addWidget(m_memoryUsage);
     card->bodyLayout()->addStretch();
-    connect(card, &MonitorCard::activated, this, &DashboardPage::memoryRequested);
+    connect(card, &MonitorCard::clicked, this, &DashboardPage::memoryRequested);
     return card;
 }
 
@@ -193,21 +154,22 @@ QWidget* DashboardPage::createPowerStrip(QWidget* parent)
     powerStrip->setFixedHeight(48);
 
     auto* layout = new QHBoxLayout(powerStrip);
-    layout->setContentsMargins(4, 0, 4, 0);
+    layout->setContentsMargins(10, 0, 10, 0);
     layout->setSpacing(8);
 
-    auto* titleLabel = new QLabel(QStringLiteral("CPU+GPU 功耗"), powerStrip);
-    titleLabel->setObjectName(QStringLiteral("powerTitle"));
+    m_totalPowerTitleLabel = new QLabel(powerStrip);
+    m_totalPowerTitleLabel->setObjectName(QStringLiteral("powerTitle"));
 
     m_totalPowerValueLabel = new QLabel(QStringLiteral("--"), powerStrip);
     m_totalPowerValueLabel->setObjectName(QStringLiteral("powerValue"));
+    m_totalPowerValueLabel->setFixedSize(132, 38);
     m_totalPowerValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     m_totalPowerUnitLabel = new QLabel(QStringLiteral("W"), powerStrip);
     m_totalPowerUnitLabel->setObjectName(QStringLiteral("powerUnit"));
     m_totalPowerUnitLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
-    layout->addWidget(titleLabel);
+    layout->addWidget(m_totalPowerTitleLabel);
     layout->addStretch();
     layout->addWidget(m_totalPowerValueLabel);
     layout->addWidget(m_totalPowerUnitLabel);

@@ -25,14 +25,27 @@ QLabel#pageTitle {
     font-size: 24px;
     font-weight: 700;
 }
-QFrame#monitorCard {
-    background-color: transparent;
-    border: 1px solid transparent;
+QToolButton#monitorCard {
+    background-color: rgba(12, 28, 48, 0.46);
+    border: 1px solid rgba(88, 217, 255, 0.20);
     border-radius: 8px;
+    padding: 0;
 }
-QFrame#monitorCard[interactive="true"]:hover {
-    background-color: transparent;
-    border: 1px solid rgba(255, 213, 79, 0.82);
+QToolButton#monitorCard:enabled:hover,
+QToolButton#monitorCard:enabled:focus {
+    border-color: @accentCyan;
+}
+QToolButton#monitorCard:pressed {
+    background-color: rgba(88, 217, 255, 0.15);
+    border-color: @accentYellow;
+}
+QToolButton#monitorCard QLabel:disabled {
+    color: @textSecondary;
+}
+QLabel#cardArrow {
+    font-size: 17px;
+    font-weight: 700;
+    color: @accentCyan;
 }
 QLabel#cardTitle {
     color: @accentCyan;
@@ -64,20 +77,20 @@ QLabel#metricUnit {
     font-size: 12px;
     font-weight: 500;
 }
-QFrame#monitorCard QLabel#cardTitle {
+QToolButton#monitorCard QLabel#cardTitle {
     font-size: 18px;
 }
-QFrame#monitorCard QLabel#hardwareName {
+QToolButton#monitorCard QLabel#hardwareName {
     font-size: 17px;
 }
-QFrame#monitorCard QLabel#metricLabel {
+QToolButton#monitorCard QLabel#metricLabel {
     font-size: 16px;
 }
-QFrame#monitorCard QLabel#metricValue {
+QToolButton#monitorCard QLabel#metricValue {
     font-size: 24px;
     font-weight: 700;
 }
-QFrame#monitorCard QLabel#metricUnit {
+QToolButton#monitorCard QLabel#metricUnit {
     font-size: 14px;
     font-weight: 600;
 }
@@ -105,10 +118,20 @@ QLabel#powerUnit {
     font-size: 15px;
     font-weight: 600;
 }
+QWidget#connectionStatus {
+    background-color: rgba(12, 20, 36, 0.94);
+    border-radius: 5px;
+}
 QLabel#connectionText {
     color: @textPrimary;
     font-size: 15px;
     font-weight: 600;
+}
+QLabel#connectionText[connectionTone="warning"] {
+    color: @delayed;
+}
+QLabel#connectionText[connectionTone="critical"] {
+    color: @offline;
 }
 QLabel#connectionDot {
     border-radius: 6px;
@@ -140,7 +163,9 @@ QToolButton#backButton {
     font-weight: 600;
     padding: 0;
 }
-QToolButton#backButton:hover {
+QToolButton#backButton:hover,
+QToolButton#backButton:focus,
+QToolButton#backButton:pressed {
     color: @accentCyan;
 }
 QLabel#detailTitle {
@@ -148,7 +173,29 @@ QLabel#detailTitle {
     font-size: 20px;
     font-weight: 700;
 }
-QLabel#memoryDetailValue {
+QListView#sensorTree QScrollBar:vertical {
+    width: 5px;
+    margin: 0;
+    background: rgba(88, 217, 255, 0.12);
+}
+QListView#sensorTree QScrollBar::handle:vertical {
+    background: rgba(88, 217, 255, 0.65);
+    min-height: 18px;
+    border-radius: 2px;
+}
+QListView#sensorTree QScrollBar::add-line:vertical,
+QListView#sensorTree QScrollBar::sub-line:vertical {
+    height: 0;
+}
+QListView#sensorTree QScrollBar::add-page:vertical,
+QListView#sensorTree QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+QWidget#memoryDetail QLabel#metricLabel {
+    color: @textPrimary;
+    font-size: 18px;
+}
+QWidget#memoryDetail QLabel#memoryValue {
     color: @accentYellow;
     font-size: 26px;
     font-weight: 700;

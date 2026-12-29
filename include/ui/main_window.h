@@ -2,8 +2,8 @@
 
 #include "model/monitor_snapshot.h"
 
-#include <QDateTime>
 #include <QMainWindow>
+#include <QPointer>
 #include <QVector>
 
 #include <array>
@@ -12,6 +12,9 @@
 class QStackedWidget;
 class QWidget;
 class QCloseEvent;
+class QPointingDevice;
+class QShowEvent;
+class QTouchEvent;
 
 namespace monitor
 {
@@ -35,6 +38,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     enum class PageId : std::size_t
@@ -47,6 +52,8 @@ private:
     };
 
     void showPage(QWidget* page);
+    void cancelTouch(const QPointingDevice* device);
+    bool handleWindowTouch(QTouchEvent* event);
     void showDashboardPage();
     void showCpuDetailPage();
     void showGpuDetailPage();
@@ -66,12 +73,14 @@ private:
     GpuDetailPage* m_gpuDetailPage{nullptr};
     MemoryDetailPage* m_memoryDetailPage{nullptr};
     MonitorSnapshot m_latestSnapshot;
-    QVector<HistorySeries> m_pendingHistories;
-    QDateTime m_historyResumeTime;
+    QVector<HistorySeries> m_histories;
     std::array<bool, static_cast<std::size_t>(PageId::Count)> m_pageDirty{false, false, false, false};
     bool m_pageRefreshScheduled{false};
     bool m_shutdownRequested{false};
     bool m_shutdownPrepared{false};
+    QPointer<QWidget> m_touchTarget;
+    bool m_multiTouch{false};
+    bool m_synthesizedMouseDown{false};
 };
 
 } // namespace monitor
