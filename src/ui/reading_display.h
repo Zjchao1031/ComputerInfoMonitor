@@ -55,7 +55,7 @@ inline bool hasReading(const MetricValue& metric)
 
 inline bool shouldDisplaySensor(const SensorReading& sensor)
 {
-    const auto name = QStringView(sensor.name).trimmed();
+    const auto name = sensor.name.simplified();
     return name.compare(u"Bus Speed", Qt::CaseInsensitive) != 0
         && name.compare(u"Core Average", Qt::CaseInsensitive) != 0;
 }

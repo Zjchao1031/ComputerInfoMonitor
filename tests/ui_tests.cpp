@@ -430,6 +430,19 @@ void testReadings()
     auto* model = window.findChild<CpuSensorTree*>()->model();
     check(model->rowCount() == 2 && model->index(1, 0).data(Qt::AccessibleTextRole).toString() == QStringLiteral("CPU Package 61.0 °C"),
         "only CPU temperature hidden");
+    const auto id = QStringLiteral("/intelcpu/0/temperature/0");
+    snapshot.cpu.sensorGroups[0].sensors[0].sensorId = id;
+    snapshot.cpu.sensorGroups[0].sensors[0].name.clear();
+    update();
+    check(model->index(1, 0).data(Qt::AccessibleTextRole).toString() == id + QStringLiteral(" 61.0 °C"),
+        "unnamed sensor missing identifier");
+    for (const auto& name : {QStringLiteral("Bus\nSpeed"), QStringLiteral("core  AVERAGE")})
+    {
+        snapshot.cpu.sensorGroups[0].sensors[0].name = name;
+        check(update()->text().contains(QStringLiteral("暂无读数")) && model->rowCount() == 0,
+            "hidden reading with extra whitespace counted as visible");
+    }
+    snapshot.cpu.sensorGroups[0].sensors[0].name = QStringLiteral("CPU Package");
     snapshot.cpu.sensorGroups[0].sensors[0].current.value.reset();
     check(update()->text().contains(QStringLiteral("暂无读数")), "empty sensor list did not update status");
     snapshot.connectionState = ConnectionState::Offline;

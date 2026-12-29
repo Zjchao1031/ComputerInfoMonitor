@@ -311,7 +311,8 @@ private:
             for (const auto& item : std::as_const(visible))
             {
                 const SensorReading& sensor = group.sensors.at(item.index);
-                m_rows.append({i, item.index, sensor.name, sensorValueText(sensor), available(sensor)});
+                const auto& name = QStringView(sensor.name).trimmed().isEmpty() ? sensor.sensorId : sensor.name;
+                m_rows.append({i, item.index, name, sensorValueText(sensor), available(sensor)});
             }
         }
     }
