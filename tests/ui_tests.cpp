@@ -270,6 +270,33 @@ void testSensorUpdates()
     check(model->rowCount() == 0, "stale sensors retained");
 }
 
+void testCachedSensorValues()
+{
+    CpuSensorTree tree;
+    tree.resize(262, 160);
+    tree.show();
+    SensorGroup group{SensorCategory::Clock, QStringLiteral("频率"), {
+        {QStringLiteral("1"), QStringLiteral("Clock"), QString(90, QLatin1Char('M')), {12345.6, QStringLiteral("MHz")}}
+    }};
+    const auto render = [&]()
+    {
+        tree.setGroups({group});
+        flushEvents();
+        return tree.viewport()->grab().toImage();
+    };
+    QImage previous = render();
+    for (const auto value : {std::optional<double>{}, std::optional<double>{0.0}, std::optional<double>{-12345.6}})
+    {
+        group.sensors[0].current.value = value;
+        const QImage updated = render();
+        check(previous != updated, "cached sensor kept old digits");
+        tree.setGroups({});
+        flushEvents();
+        check(render() == updated, "partial redraw differed from a new row");
+        previous = updated;
+    }
+}
+
 void testPages()
 {
     MainWindow window;
@@ -601,6 +628,7 @@ int main(int argc, char** argv)
     testHistoryWindow();
     testChartGaps();
     testSensorUpdates();
+    testCachedSensorValues();
     testPages();
     return EXIT_SUCCESS;
 }

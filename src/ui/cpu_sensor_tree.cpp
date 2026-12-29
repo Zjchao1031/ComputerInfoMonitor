@@ -357,6 +357,10 @@ public:
             cachedRow = new CachedRow(createRowPixmap(index, option.rect.width(), devicePixelRatio));
             m_rows.insert(index.row(), cachedRow);
         }
+        else if (!cachedRow->isGroup)
+        {
+            refreshCachedValue(*cachedRow, index);
+        }
 
         painter->save();
         painter->setClipRect(option.rect);
@@ -384,7 +388,39 @@ private:
         QPixmap pixmap;
         int logicalWidth{0};
         qreal devicePixelRatio{1.0};
+        bool isGroup{false};
+        QString valueText;
+        bool available{false};
     };
+
+    static QRectF valueRect(int logicalWidth)
+    {
+        return QRectF(logicalWidth - kHorizontalPadding - kValueColumnWidth + 1, 0, kValueColumnWidth, kRowHeight);
+    }
+
+    void drawValue(QPainter& painter, int width, const QString& text, bool available) const
+    {
+        painter.setFont(m_rowFont);
+        painter.setPen(available ? m_valueColor : m_offlineColor);
+        painter.drawText(valueRect(width), Qt::AlignRight | Qt::AlignVCenter, text);
+    }
+
+    void refreshCachedValue(CachedRow& row, const QModelIndex& index) const
+    {
+        const QString text = index.data(CpuSensorModel::ValueRole).toString();
+        const bool available = index.data(CpuSensorModel::AvailableRole).toBool();
+        if (row.valueText == text && row.available == available)
+            return;
+
+        // 只清空数值列，额外覆盖分数缩放下文字边缘的像素，保留名称区域。
+        QPainter painter(&row.pixmap);
+        painter.setCompositionMode(QPainter::CompositionMode_Clear);
+        painter.fillRect(valueRect(row.logicalWidth).adjusted(-1, 0, 1, 0), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        drawValue(painter, row.logicalWidth, text, available);
+        row.valueText = text;
+        row.available = available;
+    }
 
     [[nodiscard]] CachedRow createRowPixmap(const QModelIndex& index, int logicalWidth, qreal devicePixelRatio) const
     {
@@ -404,10 +440,9 @@ private:
 
         const QRectF rowRect(0.0, 0.0, static_cast<qreal>(logicalWidth), static_cast<qreal>(kRowHeight));
         const QRectF contentRect = rowRect.adjusted(kHorizontalPadding, 0, -kHorizontalPadding, 0);
-        const int valueWidth = isGroup ? 0 : kValueColumnWidth;
         QRectF nameRect = contentRect;
         if (!isGroup)
-            nameRect.adjust(kSensorIndent, 0, -valueWidth, 0);
+            nameRect.adjust(kSensorIndent, 0, -kValueColumnWidth, 0);
 
         QPainter painter(&pixmap);
         painter.setFont(rowFont);
@@ -415,15 +450,14 @@ private:
         const QString displayName = QFontMetrics(rowFont).elidedText(name.simplified(), Qt::ElideMiddle, static_cast<int>(nameRect.width()) - 4);
         painter.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, displayName);
 
+        QString valueText;
         if (!isGroup)
         {
-            const QString valueText = index.data(CpuSensorModel::ValueRole).toString();
-            const QRectF valueRect(contentRect.right() - valueWidth + 1.0, contentRect.top(), valueWidth, contentRect.height());
-            painter.setPen(available ? m_valueColor : m_offlineColor);
-            painter.drawText(valueRect, Qt::AlignRight | Qt::AlignVCenter, valueText);
+            valueText = index.data(CpuSensorModel::ValueRole).toString();
+            drawValue(painter, logicalWidth, valueText, available);
         }
-
-        return CachedRow{std::move(pixmap), logicalWidth, validDevicePixelRatio};
+        painter.end();
+        return CachedRow{std::move(pixmap), logicalWidth, validDevicePixelRatio, isGroup, std::move(valueText), available};
     }
 
     QFont m_rowFont;
@@ -621,14 +655,16 @@ bool CpuSensorTree::eventFilter(QObject* watched, QEvent* event)
 
 void CpuSensorTree::dataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight, const QList<int>& roles)
 {
+    // 数值在实际绘制时比对，屏外更新不会影响行缓存的淘汰顺序。保留 Qt 的无障碍通知。
+    if (roles.contains(CpuSensorModel::ValueRole))
+    {
+        QAbstractItemView::dataChanged(topLeft, bottomRight, roles);
+        return;
+    }
+
     if (m_delegate != nullptr && topLeft.isValid() && bottomRight.isValid())
         m_delegate->invalidateRows(topLeft.row(), bottomRight.row());
-
-    // 单纯更新数值不会改变行高和顺序，无需重新排布整张列表。
-    if (roles.contains(CpuSensorModel::ValueRole))
-        QAbstractItemView::dataChanged(topLeft, bottomRight, roles);
-    else
-        QListView::dataChanged(topLeft, bottomRight, roles);
+    QListView::dataChanged(topLeft, bottomRight, roles);
 }
 
 void CpuSensorTree::paintEvent(QPaintEvent* event)
