@@ -71,6 +71,7 @@ private:
     bool m_requestActive{false};
     bool m_responseHeadersReceived{false};
     bool m_terminalFailureHandled{false};
+    bool m_startNewHistorySegment{true};
 };
 
 } // namespace monitor

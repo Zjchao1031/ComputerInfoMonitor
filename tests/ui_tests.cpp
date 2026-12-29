@@ -104,6 +104,14 @@ void testChartGaps()
     check(!hasCurve(true) && hasCurve(false), "line bridges a missing value");
     history.points.remove(2);
     check(!hasCurve(true) && hasCurve(false), "line bridges a time gap");
+    history.points[2].link = HistoryPoint::Link::Continuous;
+    check(hasCurve(true), "slow consecutive successes shown as isolated points");
+    history.points[2].link = HistoryPoint::Link::Gap;
+    history.sampleIntervalMs = 2000;
+    check(!hasCurve(true) && hasCurve(false), "failure shorter than 1.5 periods was bridged");
+    history.points[2].link = HistoryPoint::Link::Continuous;
+    history.points[1].value.reset();
+    check(!hasCurve(true), "explicit continuity bridged a missing metric");
     history.points = {{9000, 40.0}};
     check(hasCurve(false), "single point invisible");
     history.points[0].value = std::numeric_limits<double>::quiet_NaN();

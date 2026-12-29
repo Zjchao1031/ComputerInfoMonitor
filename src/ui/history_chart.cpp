@@ -232,7 +232,7 @@ void HistoryChart::paintEvent(QPaintEvent* event)
         painter.drawText(QRectF(0.0, y - 8.0, 48.0, 16.0), Qt::AlignRight | Qt::AlignVCenter, formatValue(value, m_decimalPlaces));
     }
 
-    // 时间轴固定在最后一次成功采样。缺值和超过 1.5 个采样周期的空档均断开。
+    // 服务知道相邻两次采样间是否中断。仅在没有这项信息时按时间间隔判断。
     const qint64 maxGapMs = static_cast<qint64>(m_sampleIntervalMs) * 3 / 2;
     // 软件光栅化时直接批量绘制线段，避免为密集折线构造描边路径。
     QVector<QLineF> segments;
@@ -247,7 +247,9 @@ void HistoryChart::paintEvent(QPaintEvent* event)
             continue;
 
         const bool valid = hasFiniteValue(point.value);
-        const bool continuous = valid && previous != nullptr && point.sampleTimeMs - previous->sampleTimeMs <= maxGapMs;
+        const bool continuous = valid && previous != nullptr && point.sampleTimeMs > previous->sampleTimeMs
+            && (point.link == HistoryPoint::Link::Continuous
+                || (point.link == HistoryPoint::Link::ByInterval && point.sampleTimeMs - previous->sampleTimeMs <= maxGapMs));
         if (!continuous && singlePoint)
             painter.drawPoint(lastPosition);
 
@@ -262,7 +264,13 @@ void HistoryChart::paintEvent(QPaintEvent* event)
         const qreal y = (maximumValue - *point.value) / scale;
         const QPointF position(plotRect.left() + x * plotRect.width(), plotRect.top() + y * plotRect.height());
         if (continuous)
-            segments.append(QLineF(lastPosition, position));
+        {
+            // 同一段内的水平折线只画一次，断点后的首条线段必须单独起笔。
+            if (!singlePoint && position.y() == lastPosition.y() && segments.constLast().y1() == position.y())
+                segments.last().setP2(position);
+            else
+                segments.append(QLineF(lastPosition, position));
+        }
         lastPosition = position;
 
         singlePoint = !continuous;

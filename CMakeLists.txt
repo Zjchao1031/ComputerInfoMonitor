@@ -88,7 +88,8 @@ if(BUILD_TESTING)
     add_executable(monitor-status-tests tests/status_tests.cpp)
     target_link_libraries(monitor-status-tests PRIVATE monitor-components)
     add_test(NAME monitor-status COMMAND monitor-status-tests)
-    set_tests_properties(monitor-status PROPERTIES TIMEOUT 18)
+    add_test(NAME monitor-history COMMAND monitor-status-tests --history)
+    set_tests_properties(monitor-status monitor-history PROPERTIES TIMEOUT 18)
 endif()
 
 set_target_properties(computer-info-monitor PROPERTIES

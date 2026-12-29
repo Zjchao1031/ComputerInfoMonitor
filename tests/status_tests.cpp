@@ -6,6 +6,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <cstdlib>
 
@@ -14,6 +15,7 @@ using namespace monitor;
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    const bool checkHistory = app.arguments().contains(QStringLiteral("--history"));
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     QTcpServer server;
     QTemporaryDir dir;
@@ -25,7 +27,7 @@ int main(int argc, char** argv)
 
     QFile ini(dir.filePath(QStringLiteral("monitor.ini")));
     const QByteArray config = "[server]\npc_ip=127.0.0.1\nport=" + QByteArray::number(server.serverPort())
-        + "\n[monitor]\nhistory_window_seconds=60\nrefresh_period_ms=3500\n";
+        + "\n[monitor]\nhistory_window_seconds=60\nrefresh_period_ms=" + (checkHistory ? "250\n" : "3500\n");
     if (!ini.open(QFile::WriteOnly) || ini.write(config) != config.size())
     {
         qCritical() << ini.errorString();
@@ -40,33 +42,59 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
-    // 第一次请求成功，第二次服务故障。计划内的等待不能掩盖真正的 503。
+    // 状态测试在第二次请求返回 503，历史测试在故障前增加一次健康的慢响应。
     int requests = 0;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&]()
     {
         auto* client = server.nextPendingConnection();
         QObject::connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
-        QObject::connect(client, &QTcpSocket::readyRead, client, [client, &requests]()
+        QObject::connect(client, &QTcpSocket::readyRead, client, [client, &requests, checkHistory]()
         {
             if (!client->peek(8192).contains("\r\n\r\n"))
                 return;
 
             client->readAll();
-            if (++requests == 1)
+            if (++requests != (checkHistory ? 3 : 2))
             {
                 const QByteArray body = R"({"Children":[{"HardwareId":"/intelcpu/0","Text":"Test CPU","Children":[{"Type":"Power","SensorId":"/intelcpu/0/power/0","Text":"CPU Package","Value":"40 W"}]}]})";
                 client->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
-                    + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    + QByteArray::number(body.size()) + "\r\n\r\n");
+                QTimer::singleShot(checkHistory && requests == 2 ? 220 : 0, client, [client, body]()
+                {
+                    client->write(body);
+                    client->disconnectFromHost();
+                });
             }
             else
             {
                 client->write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                client->disconnectFromHost();
             }
-            client->disconnectFromHost();
         });
     });
 
     MonitorService service(*settings);
+    if (checkHistory)
+    {
+        QObject::connect(&service, &MonitorService::historyUpdated, &app, [&](const QVector<HistorySeries>& histories)
+        {
+            if (requests < 4)
+                return;
+
+            const auto& points = histories.constFirst().points;
+            if (points.size() != 3 || points.at(1).link != HistoryPoint::Link::Continuous
+                || points.at(2).link != HistoryPoint::Link::Gap)
+            {
+                qCritical() << "Incorrect continuity across a slow response or a failed request";
+                app.exit(EXIT_FAILURE);
+                return;
+            }
+            app.quit();
+        });
+        service.start();
+        return app.exec();
+    }
+
     const QVector<ConnectionState> expected{ConnectionState::Online, ConnectionState::ServiceUnavailable, ConnectionState::Delayed};
     int seen = 0;
     QObject::connect(&service, &MonitorService::snapshotUpdated, &app, [&](const MonitorSnapshot& snapshot)

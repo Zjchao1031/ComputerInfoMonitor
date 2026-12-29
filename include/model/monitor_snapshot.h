@@ -93,8 +93,16 @@ struct MonitorSnapshot
 
 struct HistoryPoint
 {
+    enum class Link
+    {
+        ByInterval,
+        Continuous,
+        Gap
+    };
+
     qint64 sampleTimeMs{0};
     std::optional<double> value;
+    Link link{Link::ByInterval};
 };
 
 struct HistorySeries

@@ -25,6 +25,12 @@ namespace
 
 constexpr int kReferenceRefreshPeriodMs = 500;
 
+qint64 extraRefreshWait(int refreshPeriodMs)
+{
+    // 成功后才安排下一次轮询。慢刷新多出的计划等待不算延迟，默认及更快周期保留原阈值。
+    return std::max(0, refreshPeriodMs - kReferenceRefreshPeriodMs);
+}
+
 ConnectionState connectionStateForNetworkError(QNetworkReply::NetworkError error)
 {
     switch (error)
@@ -101,6 +107,7 @@ MonitorService::~MonitorService()
 void MonitorService::stop()
 {
     m_started = false;
+    m_startNewHistorySegment = true;
     m_refreshTimer->stop();
     m_connectionTimeoutTimer->stop();
     m_readTimeoutTimer->stop();
@@ -285,6 +292,13 @@ void MonitorService::appendHistory(const MonitorSnapshot& snapshot)
 {
     // 同一帧的所有指标共用毫秒时间戳，绘图时无需对每个点做本地时区转换。
     const qint64 now = snapshot.receivedAt.toMSecsSinceEpoch();
+    // 请求用时也会拉长采样间隔。健康的慢响应可以连线，故障、停采和过期数据不能连线。
+    const qint64 delayedAt = extraRefreshWait(m_config.refreshPeriodMs()) + fixed::kDelayedDataThresholdMs;
+    const qint64 gap = m_latestSnapshot.receivedAt.msecsTo(snapshot.receivedAt);
+    const bool continuous = !m_startNewHistorySegment && m_latestSnapshot.connectionState == ConnectionState::Online
+        && gap > 0 && gap < delayedAt && m_lastSuccessAgeTimer.isValid() && m_lastSuccessAgeTimer.elapsed() < delayedAt;
+    const auto link = continuous ? HistoryPoint::Link::Continuous : HistoryPoint::Link::Gap;
+    m_startNewHistorySegment = false;
     const bool cpuChanged = snapshot.cpu.name != m_latestSnapshot.cpu.name;
     const bool gpuChanged = snapshot.hasDiscreteGpu != m_latestSnapshot.hasDiscreteGpu || snapshot.gpu.name != m_latestSnapshot.gpu.name;
     qsizetype index = 0;
@@ -299,7 +313,7 @@ void MonitorService::appendHistory(const MonitorSnapshot& snapshot)
             history.points.clear();
             history.unit = metric.unit;
         }
-        history.append({now, metric.value}, m_config.historySampleCapacity());
+        history.append({now, metric.value, link}, m_config.historySampleCapacity());
     };
 
     append(history_id::kCpuPower, snapshot.cpu.packagePower, cpuChanged);
@@ -317,8 +331,7 @@ void MonitorService::updateConnectionState()
     if (!m_started)
         return;
 
-    // 成功后才安排下一次轮询。慢刷新多出的计划等待不算延迟，默认及更快周期保留原阈值。
-    const qint64 extraWait = std::max(0, m_config.refreshPeriodMs() - kReferenceRefreshPeriodMs);
+    const qint64 extraWait = extraRefreshWait(m_config.refreshPeriodMs());
     const qint64 delayedAt = extraWait + fixed::kDelayedDataThresholdMs;
     const qint64 offlineAt = extraWait + fixed::kOfflineDataThresholdMs;
     const qint64 age = m_lastSuccessAgeTimer.isValid() ? m_lastSuccessAgeTimer.elapsed() : -1;
